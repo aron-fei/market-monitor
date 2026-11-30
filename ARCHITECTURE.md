@@ -130,7 +130,7 @@ intelligence_crawler.py / broker_easytrader.py / confirm_gui.py / popup_gui.py �
 | 次日没有闸门 | gate_status.json → tail slot_runner.log 的 1535 段 → 手跑 run_gate1535.sh |
 | 工作台打不开 | curl :8765/api/health → launchctl kickstart flask → app.py 报错看 plist 重定向 |
 | 推送没收到 | slot_runner.log 里 push 段 → config/secrets.env 的 PUSHPLUS_TOKEN → config/local.env 的 WECHAT_PUSH_ENABLED |
-| git push 失败 | Clash Verge 是否在跑（fake-IP DNS 半死时 github 解析成 127.0.0.1）→ 仓库 core.sshCommand 443 端口规则勿删 |
+| git push 失败：`Could not resolve hostname ssh.github.com` | 本机 DNS 把 github 解析成 127.0.0.1（公司 DNS / Clash fake-IP）→ 用公共 DNS 查 IP 后 `-o HostName=<IP> -o HostKeyAlias=ssh.github.com` 临时绕过（见 docs/INSTALL.md §2.1） |
 | 定时任务路径不对 | 不要手改 plist：改 deploy/launchd/schedule.tsv 后跑 scripts/install_launchd.sh |
 | 换机后不知道缺什么 | `scripts/bootstrap.sh` → `scripts/status.sh`，两屏之内定位 |
 

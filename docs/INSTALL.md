@@ -62,6 +62,23 @@ git remote set-url origin git@github.com:aron-fei/market-monitor.git
 git push origin master
 ```
 
+**如果域名压根解析不出来**（公司 DNS / Clash fake-IP 常见）：
+
+```bash
+# 症状：ssh: Could not resolve hostname ssh.github.com
+#       dscacheutil -q host -a name github.com  → 127.0.0.1
+dig +short @223.5.5.5 ssh.github.com          # 用公共 DNS 查真实 IP，如 20.205.243.160
+```
+
+拿到 IP 后临时绕过（不改仓库配置，一次有效）：
+
+```bash
+git -c core.sshCommand="ssh -i ~/.ssh/id_ed25519_aronfei -o HostName=<上面查到的IP> \
+  -o HostKeyAlias=ssh.github.com -o Port=443 -F /dev/null" push origin master
+```
+
+> 这是 IP 直连，GitHub 换 IP 就失效；长期方案是修好本机 DNS 或让代理放行 `ssh.github.com`。
+
 > 注意：本仓库是**私有**的。别人要克隆，需要你先在 GitHub 仓库 Settings → Collaborators 里加他，或用 Deploy Key。
 
 ---

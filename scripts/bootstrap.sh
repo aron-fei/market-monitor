@@ -107,7 +107,7 @@ fi
 
 # ---- 3. 依赖 ------------------------------------------------------------
 print -r -- "-- 3/7 依赖"
-DEPS="akshare pandas numpy requests flask bs4 lxml openpyxl"
+DEPS="akshare pandas numpy requests flask bs4 lxml openpyxl curl_cffi"
 MISS=""
 for m in ${=DEPS}; do
   if "$PY" -c "import $m" 2>/dev/null; then
@@ -117,7 +117,7 @@ for m in ${=DEPS}; do
   fi
 done
 if [ -z "$MISS" ]; then
-  ok "基础依赖齐全（akshare/pandas/numpy/requests/flask/bs4/lxml/openpyxl）"
+  ok "基础依赖齐全（akshare/pandas/numpy/requests/flask/bs4/lxml/openpyxl/curl_cffi）"
 else
   # --install 模式下先不判死：这条只是"现场缺什么"，装完要复查再下结论。
   # （2026-11-30 修：原实现先 bad 再装，装成功了 FAIL 仍然是 1，最后自检被跳过、退出码 1）
@@ -144,7 +144,7 @@ else
       "$PY" -c "import $m" 2>/dev/null || MISS2="$MISS2 $m"
     done
     if [ -z "$MISS2" ]; then
-      ok "依赖复查通过（8 项全部可 import）"
+      ok "依赖复查通过（9 项全部可 import）"
     else
       bad "补装后仍缺:$MISS2"
     fi

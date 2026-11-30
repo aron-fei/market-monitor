@@ -283,6 +283,7 @@ ls -lt reports | head                              # 应看到 pro_report_*.html
 | `pandas 2.2.3` 之类编译到一半失败 / 提示 `Requires-Python >=3.10` | 同上，解释器太老 | 同上 |
 | Homebrew Python 3.14+ 上依赖装不上（提示要源码编译、缺 wheel） | 太新的 Python 还没有对应预编译包 | `brew install python@3.13` 后：`BOOTSTRAP_PY=/opt/homebrew/bin/python3.13 scripts/bootstrap.sh --install`（脚本会把旧 `.venv` 改名 `.venv.bak.*` 并重建） |
 | 所有时段都**出不来报告**，`reports/slot_runner.log` 写「行情未就绪（连续 3 次探测沪深成交额均为 0）」 | akshare 装成了 1.20+，它删掉了本项目在用的 11 个函数（`stock_zh_a_hist` / `stock_zh_index_spot_sina` / `tool_trade_date_hist_sina` …），探针取不到数据就静默判「未就绪」 | `scripts/bootstrap.sh --install`（会自动降级到 1.18.x），或手动 `$PY -m pip install 'akshare>=1.18.21,<1.19'` |
+| 17:35 `market_review_*.md` 里主力资金 / 板块 / 龙虎榜整段写「数据缺失」，日志有 `[WARN] 未安装 curl_cffi` | 东财 WAF 按 TLS 指纹拦截 python-requests；本项目靠 curl_cffi 伪装 Chrome 指纹才能取数 | `$PY -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple 'curl_cffi>=0.11'`（Python 3.15 有 cp315 wheel，无需编译） |
 | `ModuleNotFoundError: akshare` | 依赖装在别的解释器里 | 用 `$PY -m pip` 装，`$PY` 必须是 `config/local.env` 里那个（走 venv 时是 `<仓库>/.venv/bin/python3`） |
 | 工作台白屏 / 接口 500 | 见 `reports/logs/flask.err.log` | 常见是缺数据文件，首次跑会自动生成 |
 | `launchctl bootstrap` 返回 `Input/output error 5` | bootout 后标签未释放 | 等 1~2 秒重试；`install_launchd.sh` 已内置 3 次重试 |

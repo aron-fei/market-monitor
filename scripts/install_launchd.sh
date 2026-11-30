@@ -175,6 +175,6 @@ elif [ "$DRY" = "1" ]; then
   echo "   下一步：diff -u ~/Library/LaunchAgents/<label>.plist deploy/launchd/out/<label>.plist"
 else
   echo "== 安装完成：$n_ok 个（跳过 $n_skip，失败 $FAILN）=="
-  echo "   自检：bash scripts/status.sh"
+  echo "   自检：zsh scripts/status.sh   （status.sh 是 zsh 脚本，bash 跑不了）"
   [ "$FAILN" -gt 0 ] && exit 1
 fi

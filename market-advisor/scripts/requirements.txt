@@ -21,3 +21,6 @@ openpyxl>=3.1.5
 # 可选（仅 AI 题材因果检索 / .env 加载用到；缺失时相关功能自动降级，不影响报告生成）
 python-dotenv
 google-genai
+# 东财 WAF 按 TLS 指纹拦 python-requests（2026-11-25 实测）：17:35 行情复盘的
+# 主力资金/板块/龙虎榜全靠它伪装 Chrome 指纹，缺了这些段落全是「数据缺失」
+curl_cffi>=0.11

@@ -72,6 +72,8 @@ if requests is not None:
         # curl_cffi 不可用 → 保持原生 requests（与下方 akshare 分支同款哨兵写法，
         # 禁止 except: pass —— 交付铁律：静默吞异常必须显式化）
         _cr = None
+        print("[WARN] 未安装 curl_cffi → 东财接口会被 WAF 按 TLS 指纹拦截，"
+              "主力资金/板块/龙虎榜可能整段「数据缺失」。修：pip install 'curl_cffi>=0.11'")
 
 try:
     import akshare as ak

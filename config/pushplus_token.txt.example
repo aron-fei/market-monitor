@@ -1,9 +1,0 @@
-# PushPlus token（用于将操作指令推送到你的个人微信服务号）
-# 配置方式（任选其一，环境变量优先）：
-#   1. 环境变量：export PUSHPLUS_TOKEN=你的token
-#   2. 本文件：把下面这行注释去掉，替换为你的真实 token
-# PUSHPLUS_TOKEN=在此粘贴你的token
-#
-# 获取 token：浏览器打开 https://www.pushplus.plus/ 用微信扫码登录，
-# 在「一对一推送」页面复制 token 填入。
-# 安全提醒：此文件含敏感凭据，请勿提交到 git 或共享给任何人。

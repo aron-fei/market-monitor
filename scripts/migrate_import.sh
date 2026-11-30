@@ -67,7 +67,6 @@ if [ -f "$REPO_DIR/config/secrets.env" ] && [ "$FORCE" != "1" ]; then
 else
   rsync -a "$SRC/config/" "$REPO_DIR/config/" && pass "config 恢复（含密钥，权限收紧）"
   chmod 600 "$REPO_DIR/config/secrets.env" 2>/dev/null
-  chmod 600 "$REPO_DIR/config/broker_config.json" 2>/dev/null
 fi
 
 note "==> [5/6] outputs + 老路径软链"

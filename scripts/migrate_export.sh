@@ -16,7 +16,7 @@
 # bundle 结构：
 #   reports/    ← 闸门 / 模拟盘账户 / 历史报告 / logs
 #   data/       ← 运行时状态（排除可重建的 K 线缓存）
-#   config/     ← local.env、secrets.env、broker_config.json、pushplus_token.txt
+#   config/     ← local.env、secrets.env（仅剩 Gemini，可空）
 #   ma_outputs/ ← market-advisor/scripts/outputs（历史提示产物，可无）
 #   MANIFEST.txt
 #

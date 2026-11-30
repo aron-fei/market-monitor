@@ -37,8 +37,6 @@ PY="${MARKET_PY:-/opt/homebrew/anaconda3/bin/python3}"
 export MARKET_MONITOR_DIR="${MARKET_MONITOR_DIR:-$REPO_DIR}"
 REPORT_DIR="${REPORTS_DIR:-$MARKET_MONITOR_DIR/reports}"
 export REPORTS_DIR="$REPORT_DIR"
-# 微信推送总开关（默认开；设 0 关闭）。token 读同目录 pushplus_token.txt 或环境变量 PUSHPLUS_TOKEN
-export WECHAT_PUSH_ENABLED="${WECHAT_PUSH_ENABLED:-1}"
 RUNNER_LOG="$REPORT_DIR/slot_runner.log"
 STATUS_JSON="$REPORT_DIR/slot_status.json"
 # 2026-10-21 新增 10:40：10:40 是唯一卖出决策点，此前无 launchd 兜底（只靠 WorkBuddy 应用内自动化）

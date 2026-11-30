@@ -108,7 +108,6 @@ else
     cat > "$REPO_DIR/config/local.env" <<ENVEOF
 # market-monitor 本机配置（bootstrap 生成，可手改；不入库）
 MARKET_PY=${PY:-/opt/homebrew/anaconda3/bin/python3}
-WECHAT_PUSH_ENABLED=1
 WORKBENCH_PORT=8765
 ENVEOF
     ok "已生成 config/local.env"
@@ -118,11 +117,10 @@ ENVEOF
   if [ ! -f "$REPO_DIR/config/secrets.env" ]; then
     cat > "$REPO_DIR/config/secrets.env" <<ENVEOF
 # market-monitor 密钥（本机私有；留空 = 该功能自动跳过）
-PUSHPLUS_TOKEN=
 GEMINI_API_KEY=
 ENVEOF
     chmod 600 "$REPO_DIR/config/secrets.env"
-    info "已生成 config/secrets.env（密钥留空也能跑，要推送再填 token）"
+    info "已生成 config/secrets.env（全部可空；GEMINI 留空则跳过 AI 题材检索）"
   else
     ok "config/secrets.env 已存在（不覆盖）"
   fi

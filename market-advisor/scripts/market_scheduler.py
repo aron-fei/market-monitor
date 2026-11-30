@@ -15,9 +15,6 @@ import subprocess
 import threading
 from collections import Counter, defaultdict
 
-# 微信推送异步线程收集：Mac 弹窗优先（同步），微信推送异步（不阻塞主流程时效）
-_WECHAT_THREADS = []
-
 warnings.filterwarnings('ignore')
 
 # 目录与日志路径设定（跨机可移植：环境变量可覆盖；默认由本文件位置推导）
@@ -96,55 +93,6 @@ def send_mac_notification(title, message):
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:
         print(f"[WARN] 静默异常已显式化 @90: {e}")
-
-def get_pushplus_token():
-    """读取 PushPlus token：优先环境变量 PUSHPLUS_TOKEN，回退脚本同目录 pushplus_token.txt 首行。"""
-    t = os.environ.get("PUSHPLUS_TOKEN", "").strip()
-    if t:
-        return t
-    try:
-        # 优先 <仓库>/config/pushplus_token.txt，回退脚本目录（兼容旧机）
-        for p in (os.path.join(_REPO_DIR, "config", "pushplus_token.txt"),
-                  os.path.join(os.path.dirname(os.path.abspath(__file__)), "pushplus_token.txt")):
-            if not os.path.exists(p):
-                continue
-            with open(p, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith("#"):
-                        return line
-    except Exception as e:
-        print(f"[WARN] 静默异常已显式化 @106: {e}")
-    return ""
-
-def send_wechat_pushplus(title, content, template="txt"):
-    """通过 PushPlus 将消息推送到用户个人微信(服务号)。失败静默跳过，不影响主流程。
-    受 WECHAT_PUSH_ENABLED 开关控制(默认关闭)；设为 1/true/yes 启用。"""
-    if os.getenv("WECHAT_PUSH_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "y"}:
-        print("[pushplus] 微信推送已关闭(WECHAT_PUSH_ENABLED=false)，跳过")
-        return False
-    token = get_pushplus_token()
-    if not token:
-        print("[pushplus] 未配置 token，跳过微信推送")
-        return False
-    try:
-        resp = requests.post(
-            "https://www.pushplus.plus/send",
-            json={"token": token, "title": title, "content": content, "template": template},
-            timeout=8
-        )
-        try:
-            data = resp.json()
-            if data.get("code") == 200:
-                print("[pushplus] 微信推送成功")
-                return True
-            else:
-                print(f"[pushplus] 推送返回异常: {data.get('msg')}")
-        except Exception:
-            print(f"[pushplus] 推送响应解析失败: {resp.status_code}")
-    except Exception as e:
-        print(f"[pushplus] 推送请求失败: {e}")
-    return False
 
 def open_report_in_textedit(filepath, title=None):
     """弹出报告/操作指令窗口。
@@ -5217,24 +5165,18 @@ def build_order_plan(stage, candidates, advice_pos, mkt_temp=50, board=None):
 
 
 def dispatch_orders(stage, order_plan):
-    """将订单计划落盘，并按配置决定是否真正下单（默认 DRY_RUN）。"""
+    """把订单计划落盘为 order_plan_<时段>.json（仅供工作台/复盘核对）。
+
+    券商实盘执行器（broker_easytrader / easytrader）已于 2026-11-30 整条移除：
+    该通道从未真正接通（Mac 上永远 DRY_RUN），保留只会让人误以为系统会下单。
+    现在这里只写文件，不下单、不连券商。"""
     try:
-        import sys as _sys
-        _here = os.path.dirname(os.path.abspath(__file__))
-        if _here not in _sys.path:
-            _sys.path.insert(0, _here)
         op_path = os.path.join(REPORTS_DIR, "order_plan_%s.json" % stage.replace(":", ""))
         with open(op_path, "w", encoding="utf-8") as f:
             json.dump(order_plan, f, ensure_ascii=False, indent=2)
-        print(f"[broker] 订单计划已写出: {op_path}")
-        try:
-            import broker_easytrader as be
-        except Exception as e:
-            print(f"[broker] 执行器不可用(Mac/未安装easytrader)，仅保留订单JSON: {e}")
-            return
-        be.run_order_plan(order_plan)
+        print(f"[order_plan] 已写出: {op_path}")
     except Exception as e:
-        print(f"[broker] 派发异常: {e}")
+        print(f"[order_plan] 落盘异常: {e}")
 
 
 STAGE_LABEL = {
@@ -6374,12 +6316,6 @@ def generate_report(stage):
             #   均可在工作台确认，不存在"没有界面可确认"的问题。
             #   本机现在只弹【只读操作指令闪卡】，作用是提示"去工作台确认"，不再承载确认输入。
             open_report_in_textedit(flashcard_path, f"操作指令 {stage}（请到工作台操作确认台确认）")
-            # 优先级②：微信推送 —— 网络 IO，独立线程异步，不阻塞弹窗与主流程时效
-            _t = threading.Thread(target=send_wechat_pushplus,
-                                  args=(f"操作指令 - {stage}", flashcard_text),
-                                  kwargs={"template": "txt"}, daemon=False)
-            _t.start()
-            _WECHAT_THREADS.append(_t)
         elif stage == "11:40":
             review_text = build_account_review()
             flashcard_path = os.path.join(REPORTS_DIR, f"intraday_alert_{stage.replace(':', '')}.txt")
@@ -6388,12 +6324,6 @@ def generate_report(stage):
             # 优先级①：Mac 弹窗同步（即时）
             open_report_in_textedit(flashcard_path, f"午盘账户梳理 {stage}")
             # 桌面弹窗已足够，不再发系统通知（避免误导）
-            # 优先级②：微信异步推送
-            _t = threading.Thread(target=send_wechat_pushplus,
-                                  args=("午盘账户梳理 - " + today_str, review_text),
-                                  kwargs={"template": "txt"}, daemon=False)
-            _t.start()
-            _WECHAT_THREADS.append(_t)
         elif stage == "10:40":
             # 10:40 = 框架内唯一卖出决策点：持仓去弱留强。
             # run_backtest 产出卖出建议 → 待确认单交给工作台确认台；无卖出单则静默弹完整市场报告。
@@ -6405,13 +6335,8 @@ def generate_report(stage):
                 _t1040 += "（请到工作台操作确认台确认）"
             open_report_in_textedit(filename, _t1040)
         elif stage == "盘后复盘":
-            # 盘后复盘：弹窗只读报告 + 异步推送到微信（与买入时段同源开关 WECHAT_PUSH_ENABLED）
+            # 盘后复盘：只弹只读报告窗口（微信推送通道已于 2026-11-30 移除）
             open_report_in_textedit(filename, f"盘后复盘 {today_str}")
-            _t = threading.Thread(target=send_wechat_pushplus,
-                                  args=("盘后复盘 - " + today_str, full_report),
-                                  kwargs={"template": "txt"}, daemon=False)
-            _t.start()
-            _WECHAT_THREADS.append(_t)
     except Exception as e:
         # 曾经这里是 `pass`，弹窗环节任何异常都被静默吞掉，
         # 表现为"任务跑完、报告落盘、但屏幕上什么都没有且日志无一行报错"。
@@ -6437,10 +6362,7 @@ def generate_report(stage):
     except Exception as e:
         print(f"[operation_pool] 持久化失败: {e}")
 
-    # 等待所有微信异步推送线程完成（最多 10s），确保推送不丢；Mac 弹窗已先行弹出
-    for _t in _WECHAT_THREADS:
-        _t.join(timeout=10)
-    _WECHAT_THREADS.clear()
+    # 微信推送线程池已于 2026-11-30 随推送通道一并移除
 
 if __name__ == "__main__":
     # 清理代理环境变量，防止本地代理影响国内金融API（新浪/选股宝）的直接请求

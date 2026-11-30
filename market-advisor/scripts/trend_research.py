@@ -3,12 +3,14 @@ import math
 import os
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import akshare as ak
 import pandas as pd
 
 
-REPORTS_DIR = os.path.expanduser("/Users/williamli/Work/reports")
+# 2026-11-30：原来写死 /Users/williamli/Work/reports，新机会直接 PermissionError: /Users/williamli
+REPORTS_DIR = os.environ.get("REPORTS_DIR") or str(Path(__file__).resolve().parents[2] / "reports")
 TREND_FILE = os.path.join(REPORTS_DIR, "trend_research_brief.json")
 TREND_TEXT_FILE = os.path.join(REPORTS_DIR, "trend_research_brief.txt")
 # 【2026-11-06 · ADR-0050】事件日志：状态翻转事件必须持久化。

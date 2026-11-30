@@ -2985,6 +2985,12 @@ def refresh_intel_brief_if_stale(max_age_minutes=INTEL_MAX_AGE_MINUTES, blocking
         return False, str(e)
 
 
+def _brief_err(msg, limit=160):
+    """把子进程的整段 traceback 压成一行——报告是给人看的，不该出现堆栈。"""
+    _ls = [l.strip() for l in str(msg).splitlines() if l.strip()]
+    return (_ls[-1] if _ls else str(msg))[:limit]
+
+
 def get_intel_brief_lines():
     lines = []
     lines.append("【旁系情报 - 24H AI前瞻题材催化剂与机构先锋内参】")
@@ -2994,7 +3000,7 @@ def get_intel_brief_lines():
     if not os.path.exists(INTEL_FILE):
         lines.append("  • 暂无AI前瞻题材情报记录，正在后台触发情报收集脚本 intelligence_crawler.py 刷新。")
         if refresh_msg and refresh_msg not in ("fresh", "spawned"):
-            lines.append(f"  • 自动刷新失败: {refresh_msg}")
+            lines.append(f"  • 自动刷新失败: {_brief_err(refresh_msg)}")
         lines.append("")
         return lines
 
@@ -3042,7 +3048,7 @@ def get_trend_research_lines():
     if not os.path.exists(TREND_FILE):
         lines.append("  • 暂无中线趋势研究记录，可运行 trend_research.py 生成。")
         if refresh_msg and refresh_msg != "fresh":
-            lines.append(f"  • 自动刷新失败: {refresh_msg}")
+            lines.append(f"  • 自动刷新失败: {_brief_err(refresh_msg)}")
         lines.append("  • 定位: 与短线龙头战法分账管理；这里只输出趋势观察，不输出即时买入指令。")
         lines.append("")
         return lines
@@ -6283,7 +6289,9 @@ def generate_report(stage):
             lines.append(f"  🔥 今日真实共振核心股(≥2买入时段重合): {_res_txt}")
         lines.append("  • 池中全量标的(共识源 / 连板进度 / 状态)：")
         for sym, e in sorted(_op_pool.items(), key=lambda kv: kv[1].get('signal', 0), reverse=True):
-            lines.append(f"    - {e.get('name','?')} ({sym}) | 板数 {e.get('board_days',1)} | 源: {','.join(e.get('sources',[]))} | {e.get('status','tracking')}")
+            _bd = e.get('board_days')
+            _bd_txt = "—" if _bd is None else _bd
+            lines.append(f"    - {e.get('name','?')} ({sym}) | 板数 {_bd_txt} | 源: {','.join(e.get('sources',[]))} | {e.get('status','tracking')}")
     else:
         lines.append("  • 操作池为空，暂无候选。")
 

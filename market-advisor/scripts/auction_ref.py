@@ -38,8 +38,11 @@ auction_ref.py · 集合竞价参考因子（2026-10-21 新增）
 import json
 import os
 from datetime import datetime
+from pathlib import Path
 
-REPORTS_DIR = "/Users/williamli/Work/reports"
+# 2026-11-30：原来写死 /Users/williamli/Work/reports，换机直接 PermissionError。
+# 一律由本文件位置推导到 <仓库>/reports，可用 REPORTS_DIR 覆盖（与 config.py 同口径）。
+REPORTS_DIR = os.environ.get("REPORTS_DIR") or str(Path(__file__).resolve().parents[2] / "reports")
 REF_FILE = os.path.join(REPORTS_DIR, "auction_ref.json")
 
 # 竞价强度门槛（与 get_opening_auction_signals 的判定口径对齐：

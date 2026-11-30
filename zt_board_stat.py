@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from datetime import datetime
 
 import config
@@ -108,10 +109,15 @@ def _read_hist():
         return []
     out = []
     try:
-        with HIST_FILE.open("r", encoding="utf-8") as f:
+        # errors="replace" 而不是严格 utf-8：历史文件是「整份重写」的，
+        # 一旦写盘被打断（崩溃/断电/多进程并发），文件里会留下半截多字节字符。
+        # 严格模式会在**读第一行坏字节时就整份失败**，表现为板块强度名次全空、
+        # 单测 3 项 UnicodeDecodeError（2026-11-30 实际踩到）。
+        # 现在：坏字节只影响所在那一行，且含替换字符(�)的行整行丢弃，不进统计。
+        with HIST_FILE.open("r", encoding="utf-8", errors="replace") as f:
             for line in f:
                 line = line.strip()
-                if not line:
+                if not line or "\ufffd" in line:
                     continue
                 try:
                     out.append(json.loads(line))
@@ -134,19 +140,31 @@ def _gname(g):
 def _append_hist(rec):
     try:
         HIST_FILE.parent.mkdir(parents=True, exist_ok=True)
-        # 必须「读旧 + 追加」，不能只在超阈值时才读 —— 否则文件小时每次都整份覆盖，
-        # 永远只剩最后一条，第二档历史永远等不到（2026-11-06 实际踩到）。
-        keep = _read_hist()
-        # 同一 (bucket, dim) 只留最新一条：进程重启会清空内存里的 _last_bucket，
-        # 否则同一个 5 分钟档会被反复追加，历史文件白白膨胀。
-        key = (rec.get("b"), rec.get("dim"))
-        keep = [x for x in keep if (x.get("b"), x.get("dim")) != key]
-        if len(keep) >= HIST_MAX_LINES:
-            keep = keep[-400:]
-        keep.append(rec)
-        HIST_FILE.write_text(
-            "\n".join(json.dumps(x, ensure_ascii=False) for x in keep) + "\n",
-            encoding="utf-8")
+        # 并发 / 崩溃防护（2026-11-30 修，起因是历史文件里出现半截多字节字符）：
+        #   1) flock 串行化：多个时段进程同时「读旧+整份重写」会互相覆盖；
+        #   2) 临时文件 + os.replace 原子替换：写一半崩掉也不会留下半行坏字节。
+        with open(str(HIST_FILE) + ".lock", "a+") as _lf:
+            try:
+                import fcntl
+                fcntl.flock(_lf.fileno(), fcntl.LOCK_EX)
+            except Exception as _e:
+                # 平台不支持 flock 时退化为单写者（本机 launchd 时序本就错开）；
+                # 显式打印，遵守「异常不得静默吞掉」铁律。
+                print(f"[zt_board_stat] flock 不可用，退化为无锁写: {type(_e).__name__}: {_e}")
+            # 必须「读旧 + 追加」，不能只在超阈值时才读 —— 否则文件小时每次都整份覆盖，
+            # 永远只剩最后一条，第二档历史永远等不到（2026-11-06 实际踩到）。
+            keep = _read_hist()
+            # 同一 (bucket, dim) 只留最新一条：进程重启会清空内存里的 _last_bucket，
+            # 否则同一个 5 分钟档会被反复追加，历史文件白白膨胀。
+            key = (rec.get("b"), rec.get("dim"))
+            keep = [x for x in keep if (x.get("b"), x.get("dim")) != key]
+            if len(keep) >= HIST_MAX_LINES:
+                keep = keep[-400:]
+            keep.append(rec)
+            payload = "\n".join(json.dumps(x, ensure_ascii=False) for x in keep) + "\n"
+            tmp = HIST_FILE.with_name(HIST_FILE.name + ".tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(str(tmp), str(HIST_FILE))
     except OSError as e:
         print(f"[zt_board_stat] 历史落盘失败: {type(e).__name__}: {e}")
 

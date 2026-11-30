@@ -34,6 +34,8 @@ data/theme_cons_cache.json
 data/theme_cons_cache.json.tmp
 data/prev_zt.json
 data/zt_strength_history.jsonl
+data/zt_strength_history.jsonl.tmp
+data/zt_strength_history.jsonl.lock
 # GJD 基准缓存（每日从第三方快照刷新；属于可重建缓存，不入库）
 data/gjd_etf_base.json
 data/news_catalyst_cache.json

@@ -1,3 +1,5 @@
 akshare>=1.18
 flask>=3.0
 requests
+# 测试用：bootstrap 的「组件自检」会跑 tests/，venv 里没有它会跳过单测
+pytest>=7

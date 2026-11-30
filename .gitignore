@@ -11,6 +11,9 @@ config/*.env.local
 config/pushplus_token.txt
 config/broker_config.json
 
+# ---- 仓库内虚拟环境（PEP 668 受管 Python 时 bootstrap 自动创建）----
+.venv/
+
 # ---- 密钥 / 隐私 / 用户资产数据（绝不入库）----
 data/access_key.json
 portfolio.json

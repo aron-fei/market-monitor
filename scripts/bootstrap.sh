@@ -58,6 +58,37 @@ else
     && ok "版本 ≥ 3.9" || bad "版本过低（需 3.9+，推荐 3.11/3.12）"
 fi
 
+# ---- 2.1 PEP 668：受管 Python 自动改走仓库内 venv -------------------------
+# Homebrew 装的 python3（3.12+）在 stdlib 里放了 EXTERNALLY-MANAGED 标记，pip 直装会被拒：
+#   error: externally-managed-environment
+# 这不是权限问题，是 PEP 668 的设计。对策：在仓库内建 .venv，切解释器，并把
+# MARKET_PY 写回 config/local.env —— 之后 run_slot.sh / launchd / status.sh 全都跟着用 venv。
+# （MM_PEP668_PROBE 仅用于特殊布局/本地验证：指向的文件存在即视为受管）
+VENV_DIR="$REPO_DIR/.venv"
+PEP668=0
+if [ -n "${MM_PEP668_PROBE:-}" ] && [ -e "${MM_PEP668_PROBE}" ]; then
+  PEP668=1
+else
+  _pep_mark="$("$PY" -c "import os,sysconfig;print(os.path.join(sysconfig.get_path('stdlib'),'EXTERNALLY-MANAGED'))" 2>/dev/null)"
+  [ -n "$_pep_mark" ] && [ -e "$_pep_mark" ] && PEP668=1
+fi
+if [ "$PEP668" = "1" ]; then
+  if [ -x "$VENV_DIR/bin/python3" ]; then
+    info "受管 Python（PEP 668）→ 复用已有 .venv"
+    PY="$VENV_DIR/bin/python3"
+  elif [ "$CHECK_ONLY" = "1" ]; then
+    info "受管 Python（PEP 668），需要 .venv —— 直接跑一次 scripts/bootstrap.sh 会自动创建"
+  else
+    info "受管 Python（PEP 668），在仓库内创建 .venv（不污染系统 Python）"
+    if "$PY" -m venv "$VENV_DIR"; then
+      PY="$VENV_DIR/bin/python3"
+      ok "已建 .venv：$PY"
+    else
+      bad "建 .venv 失败；手动执行：$PY -m venv .venv"
+    fi
+  fi
+fi
+
 # ---- 3. 依赖 ------------------------------------------------------------
 print -r -- "-- 3/7 依赖"
 DEPS="akshare pandas numpy requests flask bs4 lxml openpyxl"
@@ -72,7 +103,13 @@ done
 if [ -z "$MISS" ]; then
   ok "基础依赖齐全（akshare/pandas/numpy/requests/flask/bs4/lxml/openpyxl）"
 else
-  bad "缺依赖:$MISS"
+  # --install 模式下先不判死：这条只是"现场缺什么"，装完要复查再下结论。
+  # （2026-11-30 修：原实现先 bad 再装，装成功了 FAIL 仍然是 1，最后自检被跳过、退出码 1）
+  if [ "$DO_INSTALL" = "1" ]; then
+    info "缺依赖:$MISS → 走自动安装"
+  else
+    bad "缺依赖:$MISS"
+  fi
   if [ "$DO_INSTALL" = "1" ]; then
     print -r -- "  → 用清华镜像安装…"
     # 两份清单都要装：MA 那份给调度链（akshare/pandas…），根那份补 flask 等工作台依赖。
@@ -84,6 +121,16 @@ else
         -r "$REPO_DIR/requirements.txt" && ok "工作台依赖安装完成（flask 等）" || bad "工作台依赖安装失败（看上面报错）"
     else
       info "根 requirements.txt 不存在，跳过工作台依赖"
+    fi
+    # 复查：真的都能 import 才算过（pip 说成功不等于能 import）
+    MISS2=""
+    for m in ${=DEPS}; do
+      "$PY" -c "import $m" 2>/dev/null || MISS2="$MISS2 $m"
+    done
+    if [ -z "$MISS2" ]; then
+      ok "依赖复查通过（8 项全部可 import）"
+    else
+      bad "补装后仍缺:$MISS2"
     fi
   else
     info "补装命令（两份都要）："
@@ -135,6 +182,14 @@ ENVEOF
     ok "config/secrets.env 已存在（不覆盖）"
   fi
   chmod 600 "$REPO_DIR/config/secrets.env" 2>/dev/null
+  # 走到 venv 时把解释器落进配置：run_slot.sh / launchd 的 flask / status.sh 都读 MARKET_PY，
+  # 否则建了 .venv 却没人用（表现为「依赖装了还是 ModuleNotFoundError」）。
+  if [ "$PY" = "$VENV_DIR/bin/python3" ] && [ -f "$REPO_DIR/config/local.env" ]; then
+    grep -q '^MARKET_PY=' "$REPO_DIR/config/local.env" \
+      && sed -i '' "s|^MARKET_PY=.*|MARKET_PY=$PY|" "$REPO_DIR/config/local.env" \
+      || print -r -- "MARKET_PY=$PY" >> "$REPO_DIR/config/local.env"
+    info "config/local.env 的 MARKET_PY 已指向 .venv"
+  fi
 fi
 
 # ---- 6. 自检 ------------------------------------------------------------

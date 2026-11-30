@@ -119,6 +119,17 @@ bash Anaconda3-2024.10-1-MacOSX-arm64.sh -b -p ~/anaconda3
 brew install python@3.12
 ```
 
+> **Homebrew 的 python 会拒绝 pip 直装**（PEP 668）：
+>
+> ```
+> error: externally-managed-environment
+> ✗ × This environment is externally managed
+> ```
+>
+> 这不是权限问题，也不是你没装对。`scripts/bootstrap.sh` 检测到 `EXTERNALLY-MANAGED` 标记后，
+> 会自动在仓库内建 `.venv/`、用 venv 的解释器装依赖，并把 `MARKET_PY` 写回 `config/local.env`。
+> 你不用手动加 `--break-system-packages`，也不需要改 Homebrew 配置。
+
 ### 选完把路径告诉项目
 
 ```bash
@@ -128,7 +139,8 @@ cp config/local.env.example config/local.env
 # MARKET_PY=/Users/你的用户名/miniconda3/bin/python3
 ```
 
-`scripts/bootstrap.sh` 也会自动探测 anaconda/miniconda/brew 三种路径。
+`scripts/bootstrap.sh` 也会自动探测 anaconda/miniconda/brew 三种路径；走到 venv 方案时会把
+`MARKET_PY` 自动改成 `<仓库>/.venv/bin/python3`（launchd、`run_slot.sh`、`status.sh` 都读这一项）。
 
 ---
 
@@ -156,6 +168,24 @@ $PY -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.t
 ```bash
 $PY -m pip install python-dotenv google-genai
 ```
+
+### 4.1 已经被 PEP 668 拒过一次？手动走 venv
+
+如果上面手动命令报 `externally-managed-environment`，等价于 bootstrap 自动做的事：
+
+```bash
+cd ~/Work/market-monitor
+/opt/homebrew/bin/python3 -m venv .venv                          # 一次性
+.venv/bin/python3 -m pip install -U pip
+.venv/bin/python3 -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    -r market-advisor/scripts/requirements.txt
+.venv/bin/python3 -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+
+# 让全项目都用 venv（这一行别漏，否则脚本还去找系统 python）
+sed -i '' "s|^MARKET_PY=.*|MARKET_PY=$PWD/.venv/bin/python3|" config/local.env
+```
+
+验证：`scripts/status.sh` 顶部会显示实际使用的解释器；`grep MARKET_PY config/local.env` 应指向 `.venv`。
 
 ---
 
@@ -239,7 +269,8 @@ $PY -m pytest -q tests
 | 现象 | 原因 | 处置 |
 | --- | --- | --- |
 | `bootstrap.sh` 报 `[FAIL] 找不到 python3` | 没装或路径没写进 local.env | 第 3 节装 Python，把 `MARKET_PY` 填进 `config/local.env` |
-| `ModuleNotFoundError: akshare` | 依赖装在别的解释器里 | 用 `$PY -m pip` 装，`$PY` 必须是 `config/local.env` 里那个 |
+| `error: externally-managed-environment` | Homebrew python 的 PEP 668 限制（不是权限问题） | 直接跑 `scripts/bootstrap.sh`，会自动建 `.venv` 并改 `MARKET_PY`；手写见 §4.1 |
+| `ModuleNotFoundError: akshare` | 依赖装在别的解释器里 | 用 `$PY -m pip` 装，`$PY` 必须是 `config/local.env` 里那个（走 venv 时是 `<仓库>/.venv/bin/python3`） |
 | 工作台白屏 / 接口 500 | 见 `reports/logs/flask.err.log` | 常见是缺数据文件，首次跑会自动生成 |
 | `launchctl bootstrap` 返回 `Input/output error 5` | bootout 后标签未释放 | 等 1~2 秒重试；`install_launchd.sh` 已内置 3 次重试 |
 | 任务装着但到点不跑 | 机器睡眠 / 任务被 unload | `scripts/status.sh` 看 `上次退出码`；`sudo pmset -g` 确认没强制睡眠 |

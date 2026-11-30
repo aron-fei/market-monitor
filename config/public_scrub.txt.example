@@ -1,0 +1,10 @@
+# 公开快照脱敏清单（每行一条：正则=替换文本）
+# 用法：cp config/public_scrub.txt.example config/public_scrub.txt
+# 该文件**不入库**（见 .gitignore）—— 因为清单本身就会写出你的真实标识。
+# scripts/export_public.sh 会在导出时逐行套用，用于把快照里的个人痕迹换成占位符。
+#
+# 示例（把 <...> 换成你自己的）：
+# <你的mac用户名>=<user>
+# <你的github账号>=<account>
+# <你的主机名>=<host>
+# [A-Za-z0-9._%+-]+@<你的邮箱域名>\.com=<email>

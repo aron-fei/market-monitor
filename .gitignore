@@ -87,3 +87,5 @@ zt_snap.yaml
 # 这类文件以前被跟踪，谁 clone 后跑一次、再 push，就会把别人的数据覆盖掉。
 data/resonance_backtest.json
 data/resonance_ledger.jsonl
+# 公开快照脱敏清单（清单本身含真实标识，绝不入库）
+config/public_scrub.txt

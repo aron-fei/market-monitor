@@ -77,14 +77,27 @@ find "$TARGET" -type f -print0 |
 # 3.1b 上面会把 "# MARKET_PY=/Users/你的用户名/..." 这类**文档示例**也改成 ~，
 # 这是想要的效果（示例不应带真实用户名）。原先按扩展名过滤的那版已废弃。
 
-# 3.2 残留的个人标识（仓库名 / 主机名 / 邮箱）统一成占位符
-#     新增自己的标识时，往这里加一条即可。
-find "$TARGET" -type f \( -name '*.md' -o -name '*.py' -o -name '*.sh' \
-   -o -name '*.html' \) -print0 |
-  xargs -0 -I{} /usr/bin/sed -i '' -E \
-    -e 's#aron-fei#<your-account>#g' \
-    -e 's#FelixdeMac-Mini#<host>#g' \
-    -e 's#[A-Za-z0-9._%+-]+@(immotors|qq|163|gmail|outlook)\.com#<your-email>#g' {} 2>/dev/null
+# 3.2 个人标识（账号 / 主机名 / 邮箱域名）
+#     清单放在 config/public_scrub.txt（**不入库**，因为清单本身就写着真实标识），
+#     每行 "正则=替换"。脚本本身不含任何个人字符串，公开出去也不泄露。
+SCRUB_FILE="$REPO_DIR/config/public_scrub.txt"
+if [ -f "$SCRUB_FILE" ]; then
+  n=0
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) continue ;; esac
+    pat="${line%%=*}"; rep="${line#*=}"
+    [ -z "$pat" ] && continue
+    find "$TARGET" -type f -print0 |
+      xargs -0 -I{} /bin/sh -c '
+        case "$0" in *.png|*.jpg|*.jpeg|*.gif|*.ico|*.pdf|*.zip|*.gz|*.whl) exit 0 ;; esac
+        /usr/bin/sed -i "" -E -e "s#$1#$2#g" "$0"' {} "$pat" "$rep" 2>/dev/null
+    n=$((n+1))
+  done < "$SCRUB_FILE"
+  print -r -- "  [脱敏] 套用 $(grep -vc '^#' "$SCRUB_FILE" 2>/dev/null | tr -d ' ') 条规则"
+else
+  print -r -- "  [提示] 未找到 config/public_scrub.txt，只做家目录归一化"
+  print -r -- "        需要替换账号/邮箱时：cp config/public_scrub.txt.example config/public_scrub.txt 再填"
+fi
 
 # ---- 4. 单提交仓库（不带任何历史）--------------------------------------
 cd "$TARGET" || exit 1

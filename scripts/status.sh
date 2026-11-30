@@ -35,7 +35,8 @@ say "仓库: $REPO_DIR"
 
 # ---- 1. 定时任务 --------------------------------------------------------
 say ""
-say "-- 1. 定时任务（应有 9 个：6 时段 + 确认 + 闸门 + 工作台）"
+N_EXPECT=$(awk -F'\t' '!/^#/ && NF>1' "$REPO_DIR/deploy/launchd/schedule.tsv" | wc -l | tr -d ' ')
+say "-- 1. 定时任务（应有 ${N_EXPECT} 个，定义见 deploy/launchd/schedule.tsv）"
 N_LOADED=0
 LOADED_LIST="$(launchctl list 2>/dev/null)"
 for label in $(awk -F'\t' '!/^#/ && NF>1 {print $1}' "$REPO_DIR/deploy/launchd/schedule.tsv"); do
@@ -81,16 +82,20 @@ say ""
 say "-- 4. 闸门 trade_gate.json"
 GATE="$REPORTS/trade_gate.json"
 if [ -f "$GATE" ]; then
-  "$PY" - "$GATE" <<'PYEOF'
-import json, sys, datetime
+  QUIET="$QUIET" "$PY" - "$GATE" <<'PYEOF'
+import json, os, sys, datetime
+_Q = os.environ.get("QUIET") == "1"
+def info(s):
+    if not _Q:
+        print(s)
 g = json.load(open(sys.argv[1], encoding="utf-8"))
 eff = str(g.get("asof") or "?")
 sig = g.get("stage_signals") or {}
 zt, dt = sig.get("zt"), sig.get("dt")
-print("  约束交易日: %s   依据复盘日: %s" % (eff, g.get("source_review_date")))
-print("  zt=%s dt=%s ratio=%s zb=%s  max_board=%s" % (
+info("  约束交易日: %s   依据复盘日: %s" % (eff, g.get("source_review_date")))
+info("  zt=%s dt=%s ratio=%s zb=%s  max_board=%s" % (
     zt, dt, sig.get("ratio"), sig.get("zb_rate"), sig.get("max_board")))
-print("  仓位上限: 总仓 %s%% / 单票 %s%% / 最多 %s 只" % (
+info("  仓位上限: 总仓 %s%% / 单票 %s%% / 最多 %s 只" % (
     g.get("position_cap_pct"), g.get("single_pos_cap_pct"), g.get("max_picks")))
 today = datetime.date.today().strftime("%Y-%m-%d")
 if eff != today:

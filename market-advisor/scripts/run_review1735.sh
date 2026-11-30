@@ -1,0 +1,60 @@
+#!/bin/zsh
+# -*- mode: shell-script; coding: utf-8 -*-
+#
+# 17:35 盘后行情复盘 + 明日竞价作战计划（龙虎榜档）· launchd 入口
+# ---------------------------------------------------------------------------
+# 背景：这条任务原来只活在 WorkBuddy 应用内的 automation 里（17:35，龙虎榜披露
+#       后跑 market_review.py），应用不开就不触发。2026-11-30 切新机、弃用
+#       WorkBuddy 后它直接消失 —— 表现为 15:30 复盘报告里「battle_plan_latest.json
+#       缺失」，次日「盘后作战」供票源空转。
+#
+# 产物（全部落在 <仓库>/reports）：
+#   market_review_<日期>.md      人看的行情复盘 + 明日作战计划
+#   battle_plan_<次日>.json      机器读的作战计划（ADR-0052，供票源「盘后作战」）
+#   battle_plan_latest.json      固定名副本
+#
+# 与 15:30 策略复盘（run_slot.sh 盘后复盘）分工：
+#   15:30 = 验证昨日建议 / 规则纪律 / 策略调整（人审台账）
+#   17:35 = 龙虎榜披露后的行情全景 + 明日竞价作战计划（机器可读）
+#
+# 用法：
+#   run_review1735.sh            # 正常运行（launchd 调用）
+#   run_review1735.sh --date 2026-11-27   # 补跑指定日期
+#   run_review1735.sh --selftest          # 离线自检
+#
+# 退出码：0 成功 / 非 0 失败
+# ---------------------------------------------------------------------------
+
+set -u
+
+SCRIPT_DIR="${SCRIPT_DIR:-${0:A:h}}"          # <仓库>/market-advisor/scripts
+REPO_DIR="${REPO_DIR:-${SCRIPT_DIR:h:h}}"     # <仓库>
+for _envf in "$REPO_DIR/config/local.env" "$REPO_DIR/config/secrets.env"; do
+  [ -f "$_envf" ] && source "$_envf"
+done
+
+PY="${MARKET_PY:-$(command -v python3)}"
+[ -x "$PY" ] || { print -r -- "[FATAL] 找不到可用的 Python：$PY"; exit 2; }
+
+# 报告目录：默认仓库内，与 config.py 同口径；REPORTS_DIR 可覆盖
+export REPORTS_DIR="${REPORTS_DIR:-$REPO_DIR/reports}"
+mkdir -p "$REPORTS_DIR" "$REPO_DIR/reports/logs"
+
+# 绕过代理（行情源直连），与 market_review.py 内部策略一致
+unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+
+cd "$REPO_DIR" || exit 2
+LOG="$REPO_DIR/reports/logs/review1735.log"
+print -r -- "===== $(date '+%F %T') 17:35 行情复盘开始 =====" | tee -a "$LOG"
+
+"$PY" -u market_review.py "$@" 2>&1 | tee -a "$LOG"
+RC=${pipestatus[1]}
+
+if [ "$RC" = "0" ] && [[ " $* " == *" --selftest "* ]]; then
+  print -r -- "===== $(date '+%F %T') 自检通过（未产出报告）=====" | tee -a "$LOG"
+elif [ "$RC" = "0" ]; then
+  print -r -- "===== $(date '+%F %T') 完成（battle_plan_latest.json 已刷新）=====" | tee -a "$LOG"
+else
+  print -r -- "===== $(date '+%F %T') 失败 rc=$RC =====" | tee -a "$LOG"
+fi
+exit "$RC"

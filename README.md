@@ -206,7 +206,7 @@ scripts/bootstrap.sh --install
 # 4. 预演定时任务（不碰系统，产物在 deploy/launchd/out/）
 scripts/install_launchd.sh --dry-run
 
-# 5. 正式安装 9 个任务 + 启动工作台
+# 5. 正式安装 11 个任务 + 启动工作台
 scripts/install_launchd.sh
 
 # 6. 体检
@@ -239,7 +239,7 @@ scripts/status.sh
 ## 7. 日常运维
 
 ```bash
-scripts/status.sh              # 一屏体检：9 个任务 / 工作台 / 今日产出 / 闸门 / 报错
+scripts/status.sh              # 一屏体检：11 个任务 / 工作台 / 今日产出 / 闸门 / 报错
 scripts/status.sh -q           # 只输出异常项
 scripts/install_launchd.sh --jobs flask      # 只重装某一个任务
 scripts/install_launchd.sh --uninstall       # 全部卸载（plist 先备份到 .archive/）
@@ -275,7 +275,7 @@ git clone git@github.com:aron-fei/market-monitor.git ~/Work/market-monitor
 cd ~/Work/market-monitor
 scripts/migrate_import.sh <bundle.tar.gz>    # 恢复 reports/ data/ config/
 scripts/bootstrap.sh                         # 装依赖 + 自检
-scripts/install_launchd.sh                   # 重建 9 个任务
+scripts/install_launchd.sh                   # 重建 11 个任务
 ```
 
 分工原则：**代码走 git，定时任务走 schedule.tsv，运行状态走 bundle**。

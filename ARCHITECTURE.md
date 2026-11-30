@@ -117,7 +117,7 @@ intelligence_crawler.py / confirm_gui.py / popup_gui.py 等
 | slot_status.json | 各时段执行状态 | run_slot.sh | 诊断 |
 | gate_status.json | 闸门生成状态/四项对表 | run_gate1535.sh | 诊断 |
 | slot_runner.log / confirm1500_runner.log | 各链路运行日志 | run_*.sh | ★ 排障第一入口 |
-| logs/*.out.log / logs/*.err.log | launchd 捕获的 stdout/stderr（9 个任务各一对） | launchd | ★ 进程级报错看这里 |
+| logs/*.out.log / logs/*.err.log | launchd 捕获的 stdout/stderr（11 个任务各一对） | launchd | ★ 进程级报错看这里 |
 | recap_YYYY-MM-DD.md | 每日复盘（机械拼装，零 AI，唯一来源） | slot1530 尾部钩子 | 人 |
 | pro_report_*.html | 各时段报告（460+，可定期清理旧档） | 各 slot | 人 |
 

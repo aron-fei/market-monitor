@@ -35,7 +35,10 @@ for _k in list(os.environ):
     if "proxy" in _k.lower():
         os.environ.pop(_k, None)
 
-REPORTS_DIR = os.path.expanduser(os.environ.get("REPORTS_DIR", "~/Work/reports"))
+# 2026-11-30：默认值原来是 ~/Work/reports（老机软链），新机上会写到仓库外、工作台看不见。
+# 改为 <仓库>/reports，REPORTS_DIR 环境变量仍可覆盖。
+REPORTS_DIR = os.environ.get("REPORTS_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "reports")
 MONITOR_DIR = os.path.dirname(os.path.abspath(__file__))
 
 INDEX_CODES = ["sh000001", "sz399001", "sz399006", "sh000688"]

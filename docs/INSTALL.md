@@ -226,7 +226,7 @@ scripts/install_launchd.sh
 scripts/install_launchd.sh --jobs flask
 ```
 
-验证 9 个任务在线：
+验证 11 个任务在线：
 
 ```bash
 launchctl list | grep -E "marketadvisor|marketmonitor"   # 应该有 9 行

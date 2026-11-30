@@ -8,7 +8,7 @@
 ## 1. 单根架构总图
 
 ```
-~/Work/market-monitor/            ← 唯一项目根（git 仓库 chaogutong）
+~/Work/market-monitor/            ← 唯一项目根（git 仓库 market-monitor）
 ├── app.py                        # Flask 工作台 :8765（launchd 常驻）
 ├── config.py                     # 全项目统一路径/参数基准（路径从这里取，别处不写死）
 ├── ~40 个业务 .py                # 平铺模块，按 §2 功能分组理解
@@ -150,7 +150,7 @@ intelligence_crawler.py / broker_easytrader.py / confirm_gui.py / popup_gui.py �
 
 ## 7. 新机引导（15 分钟）
 
-1. `git clone git@github.com:aron-fei/chaogutong.git ~/Work/market-monitor`
+1. `git clone git@github.com:aron-fei/market-monitor.git ~/Work/market-monitor`
 2. `scripts/bootstrap.sh`（探测 Python / 查依赖 / 建目录 / 生成 config/）
 3. 缺依赖 → `scripts/bootstrap.sh --install`；填密钥 → `config/secrets.env`
 4. 旧机有状态要走过来 → `scripts/migrate_export.sh` → 拷 bundle → `scripts/migrate_import.sh <bundle>`

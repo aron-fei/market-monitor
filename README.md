@@ -197,7 +197,7 @@ market-monitor/
 
 ```bash
 # 1. 拿代码
-git clone git@github.com:aron-fei/chaogutong.git ~/Work/market-monitor
+git clone git@github.com:aron-fei/market-monitor.git ~/Work/market-monitor
 cd ~/Work/market-monitor
 
 # 2. 环境自检（探测 Python、检查依赖、建目录、生成 config/）
@@ -274,7 +274,7 @@ tail -f reports/slot_runner.log              # 时段执行日志
 scripts/migrate_export.sh                    # → ~/Desktop/market-monitor-migration_YYYYMMDD.tar.gz
 
 # 新机
-git clone git@github.com:aron-fei/chaogutong.git ~/Work/market-monitor
+git clone git@github.com:aron-fei/market-monitor.git ~/Work/market-monitor
 cd ~/Work/market-monitor
 scripts/migrate_import.sh <bundle.tar.gz>    # 恢复 reports/ data/ config/
 scripts/bootstrap.sh                         # 装依赖 + 自检

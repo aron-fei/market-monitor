@@ -30,7 +30,7 @@
 
 ```bash
 mkdir -p ~/Work && cd ~/Work
-git clone git@github.com:aron-fei/chaogutong.git market-monitor
+git clone git@github.com:aron-fei/market-monitor.git market-monitor
 cd market-monitor
 ```
 
@@ -58,7 +58,7 @@ ssh -T -p 443 git@ssh.github.com
 
 # 让本仓库默认走 443（只影响这个仓库）
 git config core.sshCommand "ssh -p 443 -o HostName=ssh.github.com"
-git remote set-url origin git@github.com:aron-fei/chaogutong.git
+git remote set-url origin git@github.com:aron-fei/market-monitor.git
 git push origin master
 ```
 

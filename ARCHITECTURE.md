@@ -160,7 +160,7 @@ intelligence_crawler.py / confirm_gui.py / popup_gui.py 等
 
 ## 7. 新机引导（15 分钟）
 
-1. `git clone git@github.com:aron-fei/market-monitor.git ~/Work/market-monitor`
+1. `git clone <你的仓库地址> ~/Work/market-monitor`
 2. `scripts/bootstrap.sh`（探测 Python / 查依赖 / 建目录 / 生成 config/）
 3. 缺依赖 → `scripts/bootstrap.sh --install`；填密钥 → `config/secrets.env`
 4. 旧机有状态要走过来 → `scripts/migrate_export.sh` → 拷 bundle → `scripts/migrate_import.sh <bundle>`

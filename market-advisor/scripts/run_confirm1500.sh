@@ -10,7 +10,7 @@
 # 触发：launchd StartCalendarInterval Weekday 1-5 15:00
 # 幂等：confirm_pending_buy / confirm_pending_sell 对「不存在」或「已改名
 #       (.confirmed.json)」的单直接跳过，重复触发零副作用。
-# 日志：/Users/williamli/Work/reports/confirm1500_runner.log
+# 日志：<仓库根>/reports/logs/confirm1500_runner.log
 # ---------------------------------------------------------------------------
 
 set -u

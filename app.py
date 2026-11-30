@@ -112,10 +112,43 @@ def _is_loopback(addr):
     return addr.startswith(LOOPBACK_PREFIXES)
 
 
+# ---- 公网只读模式（2026-11-30）--------------------------------------------
+# 背景：要把工作台暴露到公网给人看。当前所有写操作都是 POST，但仍有
+# 会写盘的 GET（/api/review_deep?archive=1 等）。没有这层，公网任何人可以
+# 触发确认买入/卖出、改写账本。PUBLIC_MODE=1 → 只放行只读请求，其余一律 403。
+PUBLIC_MODE = str(os.environ.get("PUBLIC_MODE", "")).lower() in ("1", "true", "yes", "on")
+# 这些 GET 会落盘 / 改状态，公网模式下一律禁掉
+_PUBLIC_DENY_PATHS = ("/api/confirm/", "/api/portfolio", "/api/watchlist",
+                      "/api/review_deep", "/api/apply", "/api/manual")
+_PUBLIC_DENY_PARAMS = ("archive", "force", "apply", "write", "gen", "refresh",
+                       "reset", "rebuild", "sell", "buy")
+
+
+def _public_readonly_block(path, args, method):
+    """公网只读模式下，返回拒绝理由；放行则返回 None。"""
+    if method != "GET":
+        return "公网演示实例为只读：%s %s 不可用" % (method, path)
+    if path.startswith(_PUBLIC_DENY_PATHS):
+        return "该接口会改动模拟盘或闸门状态，公网实例已禁用：%s" % path
+    hit = [k for k in args.keys() if k.lower() in _PUBLIC_DENY_PARAMS]
+    if hit:
+        return "该参数会触发写操作，公网实例已禁用：%s" % ",".join(hit)
+    return None
+
+
 @app.before_request
 def access_gate():
     """本机回环直连放行；非回环(手机/LAN)必须带 wb_k cookie 或 ?k=ACCESS_KEY。
-    首次访问带 ?k= → after_request 种 wb_k cookie（30天），后续免带。"""
+    首次访问带 ?k= → after_request 种 wb_k cookie（30天），后续免带。
+    PUBLIC_MODE=1 时改为「公开只读」：不要求密钥，但只放行只读请求。"""
+    if PUBLIC_MODE:
+        why = _public_readonly_block(request.path, request.args, request.method)
+        if why:
+            if request.path.startswith("/api/"):
+                return jsonify({"ok": False, "readonly": True, "error": why}), 403
+            return ("<h3>只读演示实例</h3><p>%s</p>"
+                    "<p>本实例仅展示行情与报表，不提供下单/确认等写操作。</p>" % why), 403
+        return None
     if _is_loopback(request.remote_addr or ""):
         return None
     if request.path.startswith("/static/"):

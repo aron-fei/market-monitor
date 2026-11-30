@@ -40,7 +40,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-# 2026-11-30：原来写死 /Users/williamli/Work/reports，换机直接 PermissionError。
+# 2026-11-30：原来写死 ~/Work/reports，换机直接 PermissionError。
 # 一律由本文件位置推导到 <仓库>/reports，可用 REPORTS_DIR 覆盖（与 config.py 同口径）。
 REPORTS_DIR = os.environ.get("REPORTS_DIR") or str(Path(__file__).resolve().parents[2] / "reports")
 REF_FILE = os.path.join(REPORTS_DIR, "auction_ref.json")

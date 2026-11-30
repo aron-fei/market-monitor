@@ -4,6 +4,17 @@
 
 **自包含**：代码、定时任务定义、脚本、报表、配置全部在仓库内。除了 Python，不依赖任何桌面应用（不需要 WorkBuddy）。
 
+**每台机器一份独立实例**：clone 下来就是你自己的一套 —— 代码共享，数据（报表 / 账本 / 配置 / venv）永远不进 git。
+你怎么跑都不会影响别人，别人怎么跑也影响不到你。详见 [docs/INSTALL.md §9](docs/INSTALL.md)。
+
+| 想做的事 | 看这里 |
+| --- | --- |
+| 在自己机器上跑起来 | [docs/INSTALL.md](docs/INSTALL.md)（三步） |
+| 部署到公网给人看 | [docs/DEPLOY_PUBLIC.md](docs/DEPLOY_PUBLIC.md)（含只读模式） |
+| 参与贡献 / 提 PR | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| 设计取舍与铁律 | [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/DESIGN.md](docs/DESIGN.md) |
+| 安全边界 | [SECURITY.md](SECURITY.md) |
+
 ---
 
 ## 1. 它是什么 / 不是什么
@@ -323,3 +334,10 @@ scripts/status.sh                            # 全绿才算交付
 | [docs/DESIGN.md](docs/DESIGN.md) | 页面结构、板块强度算法、首板三层漏斗、GJD 口径、数据源表 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 模块职责表、运行拓扑、状态文件谁写谁读、排障速查 |
 | [market-advisor/SKILL.md](market-advisor/SKILL.md) | 决策链规则书（口径铁律、时点语义、历史坑） |
+
+---
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。本项目是行情展示与策略研究的工具代码，**不构成投资建议**；
+每个实例的数据与结论都属于运行它的人。

@@ -9,7 +9,7 @@ import akshare as ak
 import pandas as pd
 
 
-# 2026-11-30：原来写死 /Users/williamli/Work/reports，新机会直接 PermissionError: /Users/williamli
+# 2026-11-30：原来写死 ~/Work/reports，新机会直接 PermissionError: <家目录>
 REPORTS_DIR = os.environ.get("REPORTS_DIR") or str(Path(__file__).resolve().parents[2] / "reports")
 TREND_FILE = os.path.join(REPORTS_DIR, "trend_research_brief.json")
 TREND_TEXT_FILE = os.path.join(REPORTS_DIR, "trend_research_brief.txt")

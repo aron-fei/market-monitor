@@ -16,8 +16,8 @@
 │   ├── SKILL.md                  # 调度链使用手册 + Pitfalls 铁律
 │   └── scripts/                  # market_scheduler.py 主调度器 + run_*.sh 包装器
 ├── config/                      # ★ 本机配置与密钥（*.env 不入库，模板入库）
-│   ├── local.env                #   Python 路径 / 端口 / 推送开关
-│   └── secrets.env              #   PUSHPLUS_TOKEN / GEMINI_API_KEY（留空即跳过）
+│   ├── local.env                #   Python 路径 / 端口
+│   └── secrets.env              #   GEMINI_API_KEY（唯一可选项，留空即跳过）
 ├── deploy/launchd/
 │   └── schedule.tsv             # ★ 9 个定时任务的唯一事实源
 ├── reports/                      # ★ 所有报表/闸门/账户/日志（gitignored 运行时状态）
@@ -81,10 +81,10 @@ import + Flask 模板解析路径，收益却只是「目录好看」。定位�
 | **一次性运维** | apply_manual_sell.py / fix_rj_position_20261021.py / migrate_suggestion_state.py | 历史手工修账（留档，勿日常运行） |
 
 `market-advisor/scripts/` 内：market_scheduler.py（★ 350KB 主调度器，选股/派单/
-推送/逃生阀全在这）、strategy_router.py 同名副本（调度链专用）、run_slot.sh /
+派单/账本/逃生阀全在这）、strategy_router.py 同名副本（调度链专用）、run_slot.sh /
 run_gate1535.sh / run_confirm1500.sh（launchd 包装器）、build_mechanical_recap.py
 （零 AI 机械复盘）、test_adr*.py（调度链回归测试）、holdings_review.py /
-intelligence_crawler.py / broker_easytrader.py / confirm_gui.py / popup_gui.py 等
+intelligence_crawler.py / confirm_gui.py / popup_gui.py 等
 调度链配套。
 
 ---
@@ -129,7 +129,7 @@ intelligence_crawler.py / broker_easytrader.py / confirm_gui.py / popup_gui.py �
 | 派单数/仓位不对 | reports/trade_gate.json（闸门内容）→ dispatch_diag.py → market_scheduler.py 对应段 |
 | 次日没有闸门 | gate_status.json → tail slot_runner.log 的 1535 段 → 手跑 run_gate1535.sh |
 | 工作台打不开 | curl :8765/api/health → launchctl kickstart flask → app.py 报错看 plist 重定向 |
-| 推送没收到 | slot_runner.log 里 push 段 → config/secrets.env 的 PUSHPLUS_TOKEN → config/local.env 的 WECHAT_PUSH_ENABLED |
+| 弹窗没出现 | 机器睡眠 / 未登录 / 手动跑了脚本 → 报告与闸门照常生成（推送通道已于 2026-11-30 移除，不要再找 token） |
 | git push 失败：`Could not resolve hostname ssh.github.com` | 本机 DNS 把 github 解析成 127.0.0.1（公司 DNS / Clash fake-IP）→ 用公共 DNS 查 IP 后 `-o HostName=<IP> -o HostKeyAlias=ssh.github.com` 临时绕过（见 docs/INSTALL.md §2.1） |
 | 定时任务路径不对 | 不要手改 plist：改 deploy/launchd/schedule.tsv 后跑 scripts/install_launchd.sh |
 | 换机后不知道缺什么 | `scripts/bootstrap.sh` → `scripts/status.sh`，两屏之内定位 |

@@ -65,9 +65,8 @@ Following extensive experiential refinements and user steering, the system featu
 ## Scripts and Architecture
 - `scripts/market_scheduler.py`: Main scheduling script. Fetches market indices and sentiment, updates mock positions, executes exits and buys under capital constraints, and prints the unified high-density report.
   - **操作指令弹窗(与做账剥离)**: `build_action_items(stage)` 只读派生当前时段指令——09:25只卖(受情绪门控)、14:40只买；`_fmt_action` 输出极简交易单(买/卖 X 代码 N股)。`build_ops_flashcard` 生成极简弹窗；`build_account_review` 在11:40做后台账目梳理(可用/持仓市值/盈亏/今日卖出/当前持仓)。原详细报告仍静默归档。
-  - **接管账户(订单派发)**: 报告末尾调用 `build_order_plan()` + `dispatch_orders()`，把订单计划写出为 `reports/order_plan_<stage>.json`，并（默认 DRY_RUN）尝试交给 `broker_easytrader.py` 执行。**默认绝不真实下单**。
-- `scripts/broker_easytrader.py`: 券商接管执行器（**在 Windows 端运行**）。通过 easytrader 驱动同花顺/通达信/东方财富客户端，消费 `order_plan_*.json` 真正下发委托。受 `broker_config.json` 控制：`live=false` 仅记录；`kill_switch=true` 拒绝一切下单；Mac 端因依赖不可用自动降级 DRY_RUN。
-- `scripts/broker_config.json`: 接管账户配置（券商类型、客户端路径、单笔/总仓位上限、live、kill_switch）。
+  - **订单计划(只落盘)**: 报告末尾调用 `build_order_plan()` + `dispatch_orders()`，把订单计划写出为 `reports/order_plan_<stage>.json`，供工作台/复盘核对。**本系统不下单**：券商执行器已于 2026-11-30 整条移除。
+- ~~`scripts/broker_easytrader.py`~~ / ~~`scripts/broker_config.json`~~: 已于 2026-11-30 删除（该通道从未真正接通）。成交与否由人决定、人在工作台确认台记账。
 - `scripts/intelligence_crawler.py`: Background intelligence scraping script. Gathers institutional research report metadata across A-share leaders and employs Google GenAI (Gemini) to output catalyst briefs.
 - `scripts/monitor_market.py`: Legacy alert wrapper.
 

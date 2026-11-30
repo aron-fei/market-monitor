@@ -1,6 +1,6 @@
 # market-monitor · A 股龙头战法自动决策系统
 
-一台 Mac、零外部应用、零云服务，每天 9 个时点自动跑完「抓行情 → 算强度 → 出决策 → 落报告 → 推微信 → 写次日闸门」。
+一台 Mac、零外部应用、零云服务，每天 9 个时点自动跑完「抓行情 → 算强度 → 出决策 → 落报告 → 写次日闸门」。
 
 **自包含**：代码、定时任务定义、脚本、报表、配置全部在仓库内。除了 Python，不依赖任何桌面应用（不需要 WorkBuddy）。
 
@@ -12,7 +12,7 @@
 | --- | --- |
 | 本地 Flask 工作台（`:8765`），8 组视图看全天盘面 | 不是实盘交易系统，**不下任何真实委托** |
 | 6 个时段自动报告 + 15:00 确认兜底 + 15:35 闸门 + 15:30 复盘 | 不是云服务，不需要服务器、数据库、Docker |
-| 50 万模拟盘记账，严格 T+1 口径 | 不接券商 API 下单（`broker_easytrader` 默认 DRY_RUN） |
+| 50 万模拟盘记账，严格 T+1 口径 | 不接券商、不下单（只会产出 `order_plan_*.json` 与确认单，成交由人手工记） |
 | 涨跌停/连板/炸板全部用 akshare 股池**实数**口径 | 不用估算值、不编造传闻、缺失就标 `--` |
 
 ---
@@ -50,7 +50,7 @@ flowchart TB
         P2["reports/trade_gate.json<br/>次日闸门"]
         P3["reports/backtest_database.json<br/>50万模拟盘"]
         P4["reports/recap_*.md<br/>盘后复盘"]
-        P5["PushPlus / 弹窗"]
+        P5["Mac 弹窗<br/>只读闪卡"]
     end
 
     subgraph VIEW["⑤ 呈现层"]
@@ -77,7 +77,6 @@ sequenceDiagram
     participant M as market_scheduler.py
     participant R as reports/
     participant W as 工作台 :8765
-    participant X as 微信
 
     L->>S: 09:25 早盘
     S->>G: 读当日闸门（仓位/只数/禁做风格）
@@ -85,7 +84,6 @@ sequenceDiagram
     M->>M: 全A帧 + 涨停池 + 题材强度 + 首板雷达
     M->>R: pro_report_*.html + order_plan
     M-->>W: 弹窗提醒
-    M-->>X: 闪卡推送
 
     Note over L,M: 10:40 是唯一卖出决策点（SELL_STAGES）
     L->>S: 10:40 / 11:40 / 13:40 / 14:40
@@ -119,7 +117,7 @@ market-monitor/
 ├── market-advisor/           自动决策链（独立子系统）
 │   ├── SKILL.md              决策链自身的规则书 / 口径铁律
 │   └── scripts/
-│       ├── market_scheduler.py   调度主程序（时段/派单/推送）
+│       ├── market_scheduler.py   调度主程序（时段/选股/派单/落报告）
 │       ├── run_slot.sh           时段包装器（launchd 调它）
 │       ├── run_confirm1500.sh    15:00 兜底确认
 │       ├── run_gate1535.sh       15:35 闸门（含与工作台对表）
@@ -140,9 +138,8 @@ market-monitor/
 │   └── prune_caches.py       缓存淘汰（DRY_RUN 默认）
 │
 ├── config/                   ★ 本机配置与密钥（*.env 不入库）
-│   ├── local.env             本机 Python 路径 / 端口 / 推送开关
-│   ├── secrets.env           PUSHPLUS_TOKEN / GEMINI_API_KEY（留空即跳过）
-│   ├── broker_config.json    券商客户端路径（仅 Windows 侧用）
+│   ├── local.env             本机 Python 路径 / 端口
+│   ├── secrets.env           GEMINI_API_KEY（唯一可选项，留空即跳过）
 │   └── *.example             模板（入库）
 │
 ├── reports/                  全部产出（gitignored，每个时点都往这写）
@@ -225,8 +222,8 @@ scripts/status.sh
 
 | 要改什么 | 改哪里 | 说明 |
 | --- | --- | --- |
-| Python 路径 / 端口 / 推送开关 | `config/local.env` | `scripts/bootstrap.sh` 自动生成 |
-| PushPlus token / Gemini key | `config/secrets.env` | **留空 = 该功能自动跳过，主链路照跑** |
+| Python 路径 / 端口 | `config/local.env` | `scripts/bootstrap.sh` 自动生成 |
+| Gemini key（可选） | `config/secrets.env` | **留空 = 跳过 AI 题材检索，主链路照跑** |
 | 定时任务时间 / 增删任务 | `deploy/launchd/schedule.tsv` | 改完跑 `scripts/install_launchd.sh` |
 | 策略阈值（闸门/强度权重） | `config.py` | 全部常量集中于此 |
 | 工作台访问密钥 | `data/access_key.json` 或 `WORKBENCH_KEY` | 回环免密，手机/LAN 需 `?k=` |
@@ -284,7 +281,8 @@ scripts/install_launchd.sh                   # 重建 9 个任务
 分工原则：**代码走 git，定时任务走 schedule.tsv，运行状态走 bundle**。
 换机时 plist 不需要打包——它由 `schedule.tsv` 现场生成，用户名不同也不会带错路径。
 
-> 两台机器不要同时跑调度链：会双推送、双派单。新机上线前先 `scripts/install_launchd.sh --uninstall` 老机，或只在新机开 flask。
+> 两台机器都能装、都能跑，**同一时间只让一处跑调度链**（否则两份报表、两份模拟盘各算各的，闸门互相覆盖）。
+> 换机就是：老机 `scripts/install_launchd.sh --uninstall`，新机 `scripts/install_launchd.sh`。
 
 ---
 

@@ -164,15 +164,14 @@ $PY -m pip install python-dotenv google-genai
 `scripts/bootstrap.sh` 已自动完成：
 
 - 建目录 `reports/` `reports/logs/` `data/` `config/`
-- 生成 `config/local.env`（Python 路径、端口、推送开关）
+- 生成 `config/local.env`（Python 路径、端口）
 - 生成 `config/secrets.env`（密钥，chmod 600）
 
-只需要填密钥（**都可以留空**）：
+唯一可填的密钥是 Gemini，**可以留空**：
 
 ```bash
 vi config/secrets.env
-# PUSHPLUS_TOKEN=你的token      ← 留空 = 不推微信
-# GEMINI_API_KEY=你的key        ← 留空 = 跳过 AI 题材检索
+# GEMINI_API_KEY=你的key        ← 留空 = 跳过 AI 题材检索，其余照常
 ```
 
 确认被 git 忽略（必须输出 `忽略`）：
@@ -246,22 +245,26 @@ $PY -m pytest -q tests
 | 任务装着但到点不跑 | 机器睡眠 / 任务被 unload | `scripts/status.sh` 看 `上次退出码`；`sudo pmset -g` 确认没强制睡眠 |
 | 涨跌停家数全是 0 | 竞价快照写了伪冰点 | `market-advisor/scripts/run_gate1535.sh` 重建；详见 SKILL.md Pitfalls |
 | 报告出了但零派单 | 闸门仓位为 0 或候选池空 | 打开 `/api/dispatch_diag`，它直接告诉你卡在哪一步 |
-| 推送收不到 | token 空或开关关 | `config/secrets.env` 填 token；`config/local.env` 里 `WECHAT_PUSH_ENABLED=1` |
+| 弹窗不出现 | 机器睡眠 / 未登录 / 任务由终端手动跑 | 报告与闸门照常生成；要提醒就保持登录并让 launchd 触发 |
 | `SSL_ERROR_SYSCALL` 拉不动行情 | 挂着代理 | 项目启动时会自清代理变量；确认系统代理已关 |
 | 中文乱码 / UnicodeEncodeError | locale 是 C | 脚本已强制 `PYTHONUTF8=1`；手动跑时 `export LANG=en_US.UTF-8` |
 
 ---
 
-## 9. 两台机器同时跑会怎样
+## 9. 两台机器怎么分工
 
-**不要**。会双推送、双派单、闸门互相覆盖。换机流程：
+两台机器都能装、都能跑，代码完全一致。**唯一要守的规矩：同一时间只让一处跑调度链。**
+
+两台同时跑不会炸，但会各算各的：两份 `reports/`、两份模拟盘账本、闸门互相覆盖——之后你分不清哪份是真的。
+
+换机流程：
 
 ```bash
-# 老机
+# 老机：先停
 scripts/install_launchd.sh --uninstall
 
-# 新机
+# 新机：再装
 scripts/install_launchd.sh
 ```
 
-或者只在新机开工作台（`--jobs flask`），交易任务留在老机。
+只想在新机看盘、交易任务留在老机：新机 `scripts/install_launchd.sh --jobs flask` 即可（只装工作台）。

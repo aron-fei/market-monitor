@@ -1,7 +1,7 @@
 # market-monitor 项目地图（ARCHITECTURE.md）
 
-> 2026-11-27 单根重构版。目标：**一眼定位**——报表在哪、脚本在哪、状态在哪、
-> 出问题先看哪。新机克隆下来即同结构（迁移见 README §7）。
+> 2026-11-30 自包含版。目标：**一眼定位**——报表在哪、脚本在哪、配置在哪、
+> 出问题先看哪。克隆下来即同结构，不依赖任何仓库外资产（安装见 docs/INSTALL.md）。
 
 ---
 
@@ -15,22 +15,27 @@
 ├── market-advisor/               # 调度链（launchd 直接指向这里）
 │   ├── SKILL.md                  # 调度链使用手册 + Pitfalls 铁律
 │   └── scripts/                  # market_scheduler.py 主调度器 + run_*.sh 包装器
-│       ├── broker_config.json    # 券商连接（gitignored，迁移走 ma_runtime）
-│       └── pushplus_token.txt    # 微信推送 token（同上）
+├── config/                      # ★ 本机配置与密钥（*.env 不入库，模板入库）
+│   ├── local.env                #   Python 路径 / 端口 / 推送开关
+│   └── secrets.env              #   PUSHPLUS_TOKEN / GEMINI_API_KEY（留空即跳过）
+├── deploy/launchd/
+│   └── schedule.tsv             # ★ 9 个定时任务的唯一事实源
 ├── reports/                      # ★ 所有报表/闸门/账户/日志（gitignored 运行时状态）
 ├── data/                         # 行情抓取缓存 + watchlist 等状态（gitignored 为主）
-├── scripts/                      # 运维脚本：迁移/看门狗/盘后 cutover
+├── scripts/                      # 运维脚本：bootstrap / install_launchd / status / 迁移
 ├── tests/                        # 集成测试（root 各模块）+ market-advisor/scripts/test_adr*.py
-├── docs/                         # 文档与验证截图
+├── docs/                         # INSTALL / UPGRADE / DESIGN / 历史体检与截图
 ├── templates/ static/            # Flask 页面
 ├── wechat-miniprogram/           # 小程序端
 └── .archive/                     # 历史备份坟场（本地保留，git 不跟踪）
 
-仓库外仅剩 3 个挂点（都是「入口」不是「资产」）：
-  ~/.workbuddy/skills/market-advisor   → 软链指向仓库 market-advisor/（launchd 路径依赖）
-  ~/Work/reports                        → 软链指向仓库 reports/（旧入口兼容）
-  ~/Library/LaunchAgents/com.market*   → 9 个 plist 定时任务（§3）
+仓库外仅剩 2 个挂点（都是「入口」不是「资产」）：
+  ~/Work/reports                    → 软链指向仓库 reports/（老链接兼容，可删）
+  ~/Library/LaunchAgents/com.market* → 9 个 plist（由 schedule.tsv 生成，可随时重建）
 ```
+
+**WorkBuddy 依赖已于 2026-11-30 彻底移除**：不再有 `~/.workbuddy/skills/market-advisor`
+软链，也不再有任何代码/配置从该路径取东西（详见 docs/UPGRADE.md）。
 
 **为什么平铺 .py 不再拆子目录**：所有模块互相平级 import，拆子目录要重写全部
 import + Flask 模板解析路径，收益却只是「目录好看」。定位问题靠本文件 §2 的
@@ -98,8 +103,9 @@ intelligence_crawler.py / broker_easytrader.py / confirm_gui.py / popup_gui.py �
 | 15:30 | slot1530 | 盘后复盘（尾部钩子：机械版 recap） | review_*.json, recap_YYYY-MM-DD.md |
 | 15:35 | gate1535 | ★ 复盘闸门生成 | trade_gate.json, gate_status.json |
 
-所有 plist 最终执行的都是 `~/.workbuddy/skills/market-advisor/scripts/`（软链
-→ 仓库）。**改调度链代码 = 直接改仓库 market-advisor/scripts/，无需再同步第二份。**
+所有 plist 最终执行的都是 `<仓库>/market-advisor/scripts/`；日志写在
+`<仓库>/reports/logs/*.log`。plist 由 `scripts/install_launchd.sh` 读
+`deploy/launchd/schedule.tsv` 生成——**改时间/增删任务只改 tsv，不要手改 plist**。
 
 ## 4. 状态与数据文件（reports/ 内，坏了丢哪找哪）
 
@@ -111,7 +117,8 @@ intelligence_crawler.py / broker_easytrader.py / confirm_gui.py / popup_gui.py �
 | slot_status.json | 各时段执行状态 | run_slot.sh | 诊断 |
 | gate_status.json | 闸门生成状态/四项对表 | run_gate1535.sh | 诊断 |
 | slot_runner.log / confirm1500_runner.log | 各链路运行日志 | run_*.sh | ★ 排障第一入口 |
-| recap_YYYY-MM-DD.md | 每日复盘（AI 版缺失时机械版兜底） | slot1530 尾部钩子 | 人 |
+| logs/*.out.log / logs/*.err.log | launchd 捕获的 stdout/stderr（9 个任务各一对） | launchd | ★ 进程级报错看这里 |
+| recap_YYYY-MM-DD.md | 每日复盘（机械拼装，零 AI，唯一来源） | slot1530 尾部钩子 | 人 |
 | pro_report_*.html | 各时段报告（460+，可定期清理旧档） | 各 slot | 人 |
 
 ## 5. 故障排查速查表（症状 → 第一眼看哪）
@@ -122,9 +129,10 @@ intelligence_crawler.py / broker_easytrader.py / confirm_gui.py / popup_gui.py �
 | 派单数/仓位不对 | reports/trade_gate.json（闸门内容）→ dispatch_diag.py → market_scheduler.py 对应段 |
 | 次日没有闸门 | gate_status.json → tail slot_runner.log 的 1535 段 → 手跑 run_gate1535.sh |
 | 工作台打不开 | curl :8765/api/health → launchctl kickstart flask → app.py 报错看 plist 重定向 |
-| 推送没收到 | slot_runner.log 里 push 段 → pushplus_token.txt / ~/.zshrc PUSHPLUS_TOKEN |
+| 推送没收到 | slot_runner.log 里 push 段 → config/secrets.env 的 PUSHPLUS_TOKEN → config/local.env 的 WECHAT_PUSH_ENABLED |
 | git push 失败 | Clash Verge 是否在跑（fake-IP DNS 半死时 github 解析成 127.0.0.1）→ 仓库 core.sshCommand 443 端口规则勿删 |
-| 想确认双副本没漂移 | `readlink ~/.workbuddy/skills/market-advisor` 应指向仓库（现在是软链，天然不会漂） |
+| 定时任务路径不对 | 不要手改 plist：改 deploy/launchd/schedule.tsv 后跑 scripts/install_launchd.sh |
+| 换机后不知道缺什么 | `scripts/bootstrap.sh` → `scripts/status.sh`，两屏之内定位 |
 
 ## 6. 项目铁律（违反必出事故）
 
@@ -133,20 +141,24 @@ intelligence_crawler.py / broker_easytrader.py / confirm_gui.py / popup_gui.py �
 2. **0 值语义 = 禁止开仓**，判定必须 `is None`，不能 if truthiness（10-21 炸板率、
    11-27 逃生阀两起同型事故）。
 3. **报告仓位 = 派单仓位**（ADR-0049），必须走 _gate_position_text，不得直写分档建议。
-4. 改 market-advisor 代码直接改仓库 scripts/ 即可（软链使 launchd 生效）；
-   ~~双副本手动同步~~ 已于 2026-11-27 消灭。
+4. 改调度链代码直接改仓库 `market-advisor/scripts/`；~~双副本手动同步~~ 已于 2026-11-27 消灭，
+   ~~workbuddy 软链~~ 已于 2026-11-30 删除。
 5. REPORTS_DIR 默认 = 仓库根/reports；如需外置，用环境变量覆盖，不要改代码写死。
+6. **密钥只在 `config/secrets.env`**（chmod 600 + gitignore）。源码里不得出现 token，
+   也不得依赖 `~/.zshrc` 的环境变量。
+7. **路径不得写死用户目录**：一律由脚本位置或 `__file__` 推导，保证仓库搬到任何目录都能跑。
 
-## 7. 新机引导（30 分钟）
+## 7. 新机引导（15 分钟）
 
 1. `git clone git@github.com:aron-fei/chaogutong.git ~/Work/market-monitor`
-2. 装 anaconda（/opt/homebrew/anaconda3）→ `pip install -r requirements.lock.txt`
-3. 旧机跑 `scripts/migrate_export.sh` → bundle 拷过来 → `scripts/migrate_import.sh <bundle>`
-   （自动恢复 reports/data/密钥/launchd + 建 workbuddy 软链 + 全套自检）
-4. 手动：~/.ssh 私钥、Clash/代理、（可选）WorkBuddy 桌面应用。
+2. `scripts/bootstrap.sh`（探测 Python / 查依赖 / 建目录 / 生成 config/）
+3. 缺依赖 → `scripts/bootstrap.sh --install`；填密钥 → `config/secrets.env`
+4. 旧机有状态要走过来 → `scripts/migrate_export.sh` → 拷 bundle → `scripts/migrate_import.sh <bundle>`
+5. `scripts/install_launchd.sh --dry-run` → 确认 → `scripts/install_launchd.sh`
+6. `scripts/status.sh` 全绿即完成。详见 docs/INSTALL.md。
 
 ## 8. 本地残留说明
 
-`.archive/`（git 不跟踪）里是 2026-11-27 归档的：~180 个 .bak_* 历史备份、
-workbuddy 旧实体副本（workbuddy_skill_20261127，软链出问题时可回滚）、
-cutover 快照。确认稳定运行 2 周后可整体删除。
+`.archive/`（git 不跟踪）里是历史归档：~180 个 .bak_* 备份、2026-11-27 的 workbuddy
+旧实体副本、2026-11-30 归档的仓库内 `.workbuddy/` 应用数据（workbuddy_data_20261130）、
+cutover 快照、plist 安装前备份（plists_backup_*）。确认稳定运行 2 周后可整体删除。

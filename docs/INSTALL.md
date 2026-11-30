@@ -1,0 +1,250 @@
+# 从零安装（macOS）
+
+> 目标：一台干净的 Mac，从 `git clone` 到 9 个定时任务全部在线、工作台能打开。
+> 全程只需要终端，不需要 Homebrew、不需要 Anaconda（可选）、不需要任何桌面应用。
+
+预计耗时：网络正常 15 分钟；首次装 akshare 依赖 5~10 分钟。
+
+---
+
+## 1. 你需要什么 / 不需要什么
+
+| 需要 | 版本 | 说明 |
+| --- | --- | --- |
+| macOS | 12+（Monterey 及以上） | 定时任务依赖 launchd |
+| Python | 3.9 ~ 3.13 | 推荐 3.11 / 3.12；本机实测 3.13.5 |
+| 磁盘 | ≥ 2 GB | 依赖约 800 MB，报表与缓存会持续增长 |
+| 网络 | 能访问腾讯/东财行情接口 | 国内直连，**不要挂代理** |
+
+| 不需要 | 原因 |
+| --- | --- |
+| Homebrew | 可选，只是装 Python 的一种方式 |
+| Anaconda | 可选，用系统 Python + venv 也行 |
+| Docker / 数据库 / Node | 项目完全不用 |
+| WorkBuddy 或任何桌面应用 | 定时任务由 launchd 直接调仓库内脚本 |
+| 云服务器 | 全部本地跑 |
+
+---
+
+## 2. 拿到代码
+
+```bash
+mkdir -p ~/Work && cd ~/Work
+git clone git@github.com:aron-fei/chaogutong.git market-monitor
+cd market-monitor
+```
+
+克隆后应该看到这些（缺任何一个说明仓库不完整）：
+
+```bash
+ls app.py market-advisor/scripts/run_slot.sh deploy/launchd/schedule.tsv scripts/bootstrap.sh
+```
+
+### 2.1 如果 git 报 SSL 错误
+
+国内访问 GitHub 常见三种失败，按顺序试：
+
+| 报错 | 处置 |
+| --- | --- |
+| `LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443` | ① 换 SSH 走 443 端口（下面）；② 关掉代理再试；③ 用 `https://ghproxy.net/https://github.com/...` 镜像 |
+| `Connection closed by ... port 22` | SSH 22 被封 → 改走 `ssh.github.com:443`（下面） |
+| `Permission denied (publickey)` | 没配 SSH key → 用 HTTPS + Personal Access Token，或 `ssh-keygen` 后把公钥加到 GitHub |
+
+**SSH 走 443（推荐，一次配好永久生效）**：
+
+```bash
+# 测试
+ssh -T -p 443 git@ssh.github.com
+
+# 让本仓库默认走 443（只影响这个仓库）
+git config core.sshCommand "ssh -p 443 -o HostName=ssh.github.com"
+git remote set-url origin git@github.com:aron-fei/chaogutong.git
+git push origin master
+```
+
+> 注意：本仓库是**私有**的。别人要克隆，需要你先在 GitHub 仓库 Settings → Collaborators 里加他，或用 Deploy Key。
+
+---
+
+## 3. 装 Python（三选一）
+
+先看有没有现成的：
+
+```bash
+which -a python3
+python3 -V          # 需要 3.9 ~ 3.13
+```
+
+已经 ≥3.9 就可以跳到第 4 节。否则选一种：
+
+### 方案 A · Miniconda（最省事，不用 Homebrew）
+
+```bash
+cd ~/Downloads
+curl -O https://mirrors.tuna.tsinghua.edu.cn/anaconda/miniconda/Miniconda3-latest-MacOSX-arm64.sh
+bash Miniconda3-latest-MacOSX-arm64.sh -b -p ~/miniconda3
+~/miniconda3/bin/python3 -V
+```
+
+> Intel 机器把 `MacOSX-arm64` 换成 `MacOSX-x86_64`。
+
+### 方案 B · Anaconda（体积大但自带科学计算栈）
+
+```bash
+curl -O https://mirrors.tuna.tsinghua.edu.cn/anaconda/archive/Anaconda3-2024.10-1-MacOSX-arm64.sh
+bash Anaconda3-2024.10-1-MacOSX-arm64.sh -b -p ~/anaconda3
+```
+
+### 方案 C · Homebrew
+
+```bash
+/bin/bash -c "$(curl -fsSL https://gitee.com/cunkai/HomebrewCN/raw/master/Homebrew.sh)"
+brew install python@3.12
+```
+
+### 选完把路径告诉项目
+
+```bash
+# 编辑 config/local.env（没有就从模板复制）
+cp config/local.env.example config/local.env
+# 把 MARKET_PY 改成你的解释器绝对路径，例如：
+# MARKET_PY=/Users/你的用户名/miniconda3/bin/python3
+```
+
+`scripts/bootstrap.sh` 也会自动探测 anaconda/miniconda/brew 三种路径。
+
+---
+
+## 4. 装依赖
+
+```bash
+scripts/bootstrap.sh            # 先体检，看缺什么
+```
+
+输出里若出现 `[FAIL] 缺依赖: akshare pandas ...`，两种装法：
+
+```bash
+# 方式一（推荐）：脚本代装，用清华镜像
+scripts/bootstrap.sh --install
+
+# 方式二：手动
+PY=$(grep '^MARKET_PY=' config/local.env | cut -d= -f2)
+$PY -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    -r market-advisor/scripts/requirements.txt
+$PY -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+```
+
+**可选的 AI 增强**（不装照样跑，相关功能自动跳过）：
+
+```bash
+$PY -m pip install python-dotenv google-genai
+```
+
+---
+
+## 5. 初始化配置
+
+`scripts/bootstrap.sh` 已自动完成：
+
+- 建目录 `reports/` `reports/logs/` `data/` `config/`
+- 生成 `config/local.env`（Python 路径、端口、推送开关）
+- 生成 `config/secrets.env`（密钥，chmod 600）
+
+只需要填密钥（**都可以留空**）：
+
+```bash
+vi config/secrets.env
+# PUSHPLUS_TOKEN=你的token      ← 留空 = 不推微信
+# GEMINI_API_KEY=你的key        ← 留空 = 跳过 AI 题材检索
+```
+
+确认被 git 忽略（必须输出 `忽略`）：
+
+```bash
+git check-ignore -v config/secrets.env
+```
+
+---
+
+## 6. 装定时任务
+
+```bash
+# ① 先预演：只生成到 deploy/launchd/out/，系统零改动
+scripts/install_launchd.sh --dry-run
+plutil -p deploy/launchd/out/com.marketadvisor.slot0925.plist   # 看看生成对不对
+
+# ② 确认无误再真装（旧 plist 自动备份到 .archive/plists_backup_<时间戳>/）
+scripts/install_launchd.sh
+
+# ③ 只想装一个
+scripts/install_launchd.sh --jobs flask
+```
+
+验证 9 个任务在线：
+
+```bash
+launchctl list | grep -E "marketadvisor|marketmonitor"   # 应该有 9 行
+scripts/status.sh
+```
+
+**卸载**（换机 / 排障时）：
+
+```bash
+scripts/install_launchd.sh --uninstall
+```
+
+---
+
+## 7. 首次验证
+
+```bash
+# 工作台（首次启动约 20~30 秒，要预热行情）
+scripts/status.sh
+curl -s http://127.0.0.1:8765/api/dashboard | head -c 200
+
+# 三套零副作用自检
+market-advisor/scripts/run_slot.sh --selftest
+market-advisor/scripts/run_gate1535.sh --selftest
+$PY market-advisor/scripts/build_mechanical_recap.py --selftest
+
+# 90 项回归
+$PY -m pytest -q tests
+```
+
+全部通过 = 装好了。`scripts/status.sh` 里允许出现的两条提示：
+
+- `[!] 缺 recap_<今天>.md` —— 15:30 才生成，开盘前看是正常的
+- `[!] 缺 pro_report_*` —— 首个时段（09:25）没到，正常
+
+---
+
+## 8. 常见失败处置
+
+| 现象 | 原因 | 处置 |
+| --- | --- | --- |
+| `bootstrap.sh` 报 `[FAIL] 找不到 python3` | 没装或路径没写进 local.env | 第 3 节装 Python，把 `MARKET_PY` 填进 `config/local.env` |
+| `ModuleNotFoundError: akshare` | 依赖装在别的解释器里 | 用 `$PY -m pip` 装，`$PY` 必须是 `config/local.env` 里那个 |
+| 工作台白屏 / 接口 500 | 见 `reports/logs/flask.err.log` | 常见是缺数据文件，首次跑会自动生成 |
+| `launchctl bootstrap` 返回 `Input/output error 5` | bootout 后标签未释放 | 等 1~2 秒重试；`install_launchd.sh` 已内置 3 次重试 |
+| 任务装着但到点不跑 | 机器睡眠 / 任务被 unload | `scripts/status.sh` 看 `上次退出码`；`sudo pmset -g` 确认没强制睡眠 |
+| 涨跌停家数全是 0 | 竞价快照写了伪冰点 | `market-advisor/scripts/run_gate1535.sh` 重建；详见 SKILL.md Pitfalls |
+| 报告出了但零派单 | 闸门仓位为 0 或候选池空 | 打开 `/api/dispatch_diag`，它直接告诉你卡在哪一步 |
+| 推送收不到 | token 空或开关关 | `config/secrets.env` 填 token；`config/local.env` 里 `WECHAT_PUSH_ENABLED=1` |
+| `SSL_ERROR_SYSCALL` 拉不动行情 | 挂着代理 | 项目启动时会自清代理变量；确认系统代理已关 |
+| 中文乱码 / UnicodeEncodeError | locale 是 C | 脚本已强制 `PYTHONUTF8=1`；手动跑时 `export LANG=en_US.UTF-8` |
+
+---
+
+## 9. 两台机器同时跑会怎样
+
+**不要**。会双推送、双派单、闸门互相覆盖。换机流程：
+
+```bash
+# 老机
+scripts/install_launchd.sh --uninstall
+
+# 新机
+scripts/install_launchd.sh
+```
+
+或者只在新机开工作台（`--jobs flask`），交易任务留在老机。

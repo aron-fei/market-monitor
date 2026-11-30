@@ -10,7 +10,7 @@
 | 想做的事 | 看这里 |
 | --- | --- |
 | 在自己机器上跑起来 | [docs/INSTALL.md](docs/INSTALL.md)（三步） |
-| 部署到公网给人看 | [docs/DEPLOY_PUBLIC.md](docs/DEPLOY_PUBLIC.md)（含只读模式） |
+| 部署到公网给人看 | [docs/DEPLOY_PUBLIC.md](docs/DEPLOY_PUBLIC.md)（登录 / 只读两种形态） |
 | 参与贡献 / 提 PR | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | 设计取舍与铁律 | [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/DESIGN.md](docs/DESIGN.md) |
 | 安全边界 | [SECURITY.md](SECURITY.md) |

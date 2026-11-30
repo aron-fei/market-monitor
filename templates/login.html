@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>登录 · 市场监控台</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --card: #171a20;
+    --line: #262b34;
+    --text: #e6e9ef;
+    --muted: #8b93a1;
+    --accent: #3f9d8a;
+    --danger: #d9534f;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: radial-gradient(1200px 600px at 50% -10%, #1b2029 0%, var(--bg) 60%);
+    color: var(--text);
+    font: 15px/1.6 -apple-system, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    display: flex; align-items: center; justify-content: center; padding: 24px;
+  }
+  .card {
+    width: 100%; max-width: 380px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 32px 28px 26px;
+    box-shadow: 0 18px 50px rgba(0,0,0,.45);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+  h1 { font-size: 17px; font-weight: 600; margin: 0; letter-spacing: .3px; }
+  .sub { color: var(--muted); font-size: 12.5px; margin: 0 0 22px 19px; }
+  label { display: block; font-size: 12.5px; color: var(--muted); margin: 14px 0 6px; }
+  input {
+    width: 100%; padding: 11px 12px;
+    background: #101318; color: var(--text);
+    border: 1px solid var(--line); border-radius: 9px;
+    font-size: 14.5px; outline: none; transition: border-color .15s;
+  }
+  input:focus { border-color: var(--accent); }
+  button {
+    width: 100%; margin-top: 20px; padding: 11px 12px;
+    background: var(--accent); color: #06201b;
+    border: 0; border-radius: 9px; font-size: 14.5px; font-weight: 600;
+    cursor: pointer; transition: filter .15s;
+  }
+  button:hover { filter: brightness(1.08); }
+  button:disabled { opacity: .6; cursor: default; }
+  .err {
+    display: none; margin-top: 14px; padding: 9px 11px;
+    background: rgba(217,83,79,.12); border: 1px solid rgba(217,83,79,.35);
+    border-radius: 9px; color: #f0a5a2; font-size: 13px;
+  }
+  .foot { margin-top: 20px; color: #5d6472; font-size: 11.5px; line-height: 1.7; }
+  .foot code { background: #101318; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<form class="card" id="f" autocomplete="on">
+  <div class="brand"><span class="dot"></span><h1>市场监控台</h1></div>
+  <p class="sub">此实例已开启访问登录</p>
+
+  <label for="user">用户名</label>
+  <input id="user" name="user" value="{{ username }}" autocomplete="username" required>
+
+  <label for="password">口令</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+
+  <button type="submit" id="go">登录</button>
+  <div class="err" id="err"></div>
+
+  <p class="foot">
+    忘记口令：在服务器上执行 <code>python3 scripts/set_workbench_password.py</code> 重设。<br>
+    本机直连（127.0.0.1）不需要登录。
+  </p>
+</form>
+
+<script>
+const NEXT_URL = {{ next_url | tojson }};
+const f = document.getElementById('f');
+const errBox = document.getElementById('err');
+const btn = document.getElementById('go');
+
+f.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  errBox.style.display = 'none';
+  btn.disabled = true;
+  btn.textContent = '验证中…';
+  try {
+    const r = await fetch('/api/login', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        user: document.getElementById('user').value.trim(),
+        password: document.getElementById('password').value,
+        next: NEXT_URL,
+      }),
+    });
+    const j = await r.json().catch(() => ({ok: false, error: '服务返回异常'}));
+    if (j.ok) {
+      location.replace(j.redirect || NEXT_URL || '/');
+      return;
+    }
+    errBox.textContent = j.error || '登录失败';
+    errBox.style.display = 'block';
+  } catch (err) {
+    errBox.textContent = '网络异常，请重试';
+    errBox.style.display = 'block';
+  }
+  btn.disabled = false;
+  btn.textContent = '登录';
+});
+</script>
+</body>
+</html>

@@ -6,6 +6,8 @@
 """
 import data_fetcher  # 侧效应：清代理环境变量，必须最先导入
 import log_util
+import v8_guard       # V8 并发保险丝：必须在任何线程起来之前装好，否则会随机猝死
+v8_guard.install()
 
 from flask import Flask, jsonify, render_template, request, redirect, url_for, send_file, g
 from flask.json.provider import DefaultJSONProvider
@@ -13,6 +15,7 @@ from pathlib import Path
 import os
 
 import config
+import workbench_auth as wauth   # 登录/放行纯逻辑（不 import 就无副作用）
 import portfolio
 import advisor
 import review
@@ -112,6 +115,20 @@ def _is_loopback(addr):
     return addr.startswith(LOOPBACK_PREFIXES)
 
 
+# ---- 登录（完整台公网化，2026-11-30）---------------------------------------
+# WORKBENCH_PASSWORD_HASH 写 config/secrets.env（bcrypt 风格的 pbkdf2 串，
+# 用 scripts/set_workbench_password.py 生成）。配了它就开启登录：
+#   本机直连（无代理头）不用登；其余一律要登录后才能碰任何接口。
+# 没配口令时保持旧行为：非本机访问要带 ?k=<访问密钥>。
+_WB_USER = (os.environ.get("WORKBENCH_USER") or "admin").strip() or "admin"
+_WB_PWHASH = (os.environ.get("WORKBENCH_PASSWORD_HASH") or "").strip()
+if not _WB_PWHASH:
+    _plain = os.environ.get("WORKBENCH_PASSWORD") or ""
+    # 允许直接给明文口令（图省事），但只在内存里存哈希，绝不留原文
+    _WB_PWHASH = wauth.hash_password(_plain) if _plain else ""
+AUTH_ENABLED = bool(_WB_PWHASH)
+_login_throttle = wauth.LoginThrottle(limit=5, base_delay=30, max_delay=900)
+
 # ---- 公网只读模式（2026-11-30）--------------------------------------------
 # 背景：要把工作台暴露到公网给人看。当前所有写操作都是 POST，但仍有
 # 会写盘的 GET（/api/review_deep?archive=1 等）。没有这层，公网任何人可以
@@ -136,11 +153,26 @@ def _public_readonly_block(path, args, method):
     return None
 
 
+def _page_or_json(reason):
+    """接口回 JSON、页面回 HTML —— 前端 fetch 拿到 401 会自动跳登录页。"""
+    if request.path.startswith("/api/"):
+        return jsonify({"ok": False, "need_login": True, "error": reason}), 401
+    return redirect("/login?next=" + (request.full_path if request.query_string
+                                      else request.path))
+
+
 @app.before_request
 def access_gate():
-    """本机回环直连放行；非回环(手机/LAN)必须带 wb_k cookie 或 ?k=ACCESS_KEY。
-    首次访问带 ?k= → after_request 种 wb_k cookie（30天），后续免带。
-    PUBLIC_MODE=1 时改为「公开只读」：不要求密钥，但只放行只读请求。"""
+    """三层门，顺序即安全边界：
+
+    1. PUBLIC_MODE=1 → 公开只读演示：不用登录，但只放行只读请求。
+    2. 本机直连（无代理头）→ 直接放行，本机运维不用登。
+    3. 其余：有效会话 / 正确访问密钥 → 放行；
+       没配口令 → 提示带 ?k=；配了口令 → 页面跳 /login、接口 401。
+
+    注意 client_ip 的返回值：隧道会把公网流量伪装成 127.0.0.1，
+    只要带了代理头就必须当远端看，不能按回环放行。
+    """
     if PUBLIC_MODE:
         why = _public_readonly_block(request.path, request.args, request.method)
         if why:
@@ -149,25 +181,45 @@ def access_gate():
             return ("<h3>只读演示实例</h3><p>%s</p>"
                     "<p>本实例仅展示行情与报表，不提供下单/确认等写操作。</p>" % why), 403
         return None
-    if _is_loopback(request.remote_addr or ""):
-        return None
-    if request.path.startswith("/static/"):
-        return None
+
+    ip, via_proxy = wauth.client_ip(request.remote_addr or "", request.headers)
+    trusted_local = (not via_proxy) and wauth.is_loopback(ip)
+
+    sess_user = None
+    if AUTH_ENABLED:
+        sess_user = wauth.check_session(request.cookies.get(wauth.COOKIE_SESSION) or "",
+                                        _WB_PWHASH)
     q = request.args.get("k", "")
-    if q and secrets.compare_digest(q, ACCESS_KEY):
-        g.wb_set_cookie = True
+    has_key = bool(q) and secrets.compare_digest(q, ACCESS_KEY)
+    if not has_key:
+        ck = request.cookies.get("wb_k") or ""
+        has_key = bool(ck) and secrets.compare_digest(ck, ACCESS_KEY)
+    if has_key and request.args.get("k"):
+        g.wb_set_cookie = True          # 首次带 ?k= 访问 → 种 wb_k cookie，后续免带
+
+    verdict = wauth.decide(path=request.path, trusted_local=trusted_local,
+                           auth_enabled=AUTH_ENABLED, has_session=bool(sess_user),
+                           has_key=has_key, is_api=request.path.startswith("/api/"))
+    if verdict == wauth.ALLOW:
+        g.wb_user = sess_user
+        if not trusted_local and request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("Origin") or request.headers.get("Referer") or ""
+            if origin:
+                host = (origin.split("://", 1)[-1]).split("/", 1)[0]
+                if host != request.host:
+                    return jsonify({"ok": False, "error": "跨站请求已被拒绝"}), 403
         return None
-    ck = request.cookies.get("wb_k") or ""
-    if ck and secrets.compare_digest(ck, ACCESS_KEY):
-        return None
-    if request.path.startswith("/api/"):
-        return jsonify({"ok": False, "error": "access denied: missing key"}), 403
-    # 安全：403 页面不得回显密钥（体检 P0-1）。密钥请从 data/access_key.json
-    # 或启动日志本机查看，避免未认证的 LAN 访客直接拿到密钥。
-    return ("<h3>访问受限</h3>"
-            "<p>请在地址后追加 <code>?k=&lt;访问密钥&gt;</code> 后重新打开。</p>"
-            "<p>密钥可在服务本机 <code>data/access_key.json</code> 查看，"
-            "或通过环境变量 <code>WORKBENCH_KEY</code> 指定。</p>", 403)
+    if verdict == wauth.NEED_KEY:
+        # 老行为：没配口令时靠访问密钥。403 页面不回显密钥（体检 P0-1）。
+        if request.path.startswith("/api/"):
+            return jsonify({"ok": False, "error": "access denied: missing key"}), 403
+        return ("<h3>访问受限</h3>"
+                "<p>本实例尚未设置登录口令。请在地址后追加 "
+                "<code>?k=&lt;访问密钥&gt;</code> 后重新打开，"
+                "或在 <code>config/secrets.env</code> 配置 "
+                "<code>WORKBENCH_PASSWORD_HASH</code> 启用登录。</p>"
+                "<p>密钥可在服务本机 <code>data/access_key.json</code> 查看。</p>", 403)
+    return _page_or_json("请先登录")
 
 
 @app.after_request
@@ -178,7 +230,72 @@ def no_cache(resp):
     if getattr(g, "wb_set_cookie", False):
         resp.set_cookie("wb_k", ACCESS_KEY, max_age=60 * 60 * 24 * 30,
                         httponly=True, samesite="Lax")
+    sess = getattr(g, "wb_new_session", None)
+    if sess:
+        secure = request.is_secure or wauth.via_https(request.headers)
+        resp.set_cookie(wauth.COOKIE_SESSION, sess, max_age=wauth.SESSION_TTL,
+                        httponly=True, samesite="Strict", secure=secure, path="/")
+    if getattr(g, "wb_clear_session", False):
+        resp.delete_cookie(wauth.COOKIE_SESSION, path="/")
+    # 公网可访问时的基础防护头（不需要额外依赖）
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
     return resp
+
+
+# ---- 登录路由（完整台公网化，2026-11-30）-----------------------------------
+@app.route("/login", methods=["GET"])
+def login_page():
+    if not AUTH_ENABLED:
+        return ("<h3>本实例未启用登录</h3>"
+                "<p>只有本机直连可用；外部访问请改用访问密钥，"
+                "或在 <code>config/secrets.env</code> 配置 "
+                "<code>WORKBENCH_PASSWORD_HASH</code>。</p>"), 200
+    nxt = request.args.get("next") or "/"
+    if not nxt.startswith("/") or nxt.startswith("//"):
+        nxt = "/"
+    return render_template("login.html", next_url=nxt, username=_WB_USER)
+
+
+@app.route("/api/login", methods=["POST"])
+def api_login():
+    if not AUTH_ENABLED:
+        return jsonify({"ok": False, "error": "本实例未启用登录"}), 400
+    ip, _via = wauth.client_ip(request.remote_addr or "", request.headers)
+    wait = _login_throttle.retry_after(ip)
+    if wait:
+        return jsonify({"ok": False, "error": "尝试过于频繁，请 %d 秒后再试" % wait,
+                        "retry_after": wait}), 429
+    payload = request.get_json(silent=True) or request.form or {}
+    user = (payload.get("user") or "").strip()
+    pwd = payload.get("password") or ""
+    user_ok = secrets.compare_digest(user.encode("utf-8"), _WB_USER.encode("utf-8"))
+    if not (user_ok and wauth.verify_password(pwd, _WB_PWHASH)):
+        locked = _login_throttle.note_failure(ip)
+        msg = "用户名或口令不正确"
+        if locked:
+            msg += "；连续失败已锁定 %d 秒" % locked
+        return jsonify({"ok": False, "error": msg}), (429 if locked else 401)
+    _login_throttle.reset(ip)
+    _login_throttle.prune()
+    g.wb_new_session = wauth.make_session(_WB_USER, _WB_PWHASH)
+    nxt = payload.get("next") or "/"
+    if not nxt.startswith("/") or nxt.startswith("//"):
+        nxt = "/"
+    return jsonify({"ok": True, "redirect": nxt})
+
+
+@app.route("/api/logout", methods=["POST"])
+def api_logout():
+    g.wb_clear_session = True
+    return jsonify({"ok": True})
+
+
+@app.route("/logout")
+def logout_page():
+    g.wb_clear_session = True
+    return redirect("/login")
 
 md = data_fetcher.MarketData()
 adv = advisor.Advisor(md)
@@ -988,6 +1105,30 @@ def api_genzhuang_scan():
 # 故行业下钻在 EM 失败/无匹配时改走 THS 行业详情页（成分股表格，20 只/页，翻页拉全量）。
 _THS_V_COOKIE = {"v": None, "ts": 0.0}
 _THS_HY_NAME_MAP = {"map": None, "ts": 0.0}
+# V8（py_mini_racer）踩过的坑：每次调用都 new 一个 MiniRacer，多线程同时进
+# 就会撞 V8 的 address_pool_manager 断言 ——「Check failed: !pool->IsInitialized()」
+# 直接 FATAL 把整个进程带走（launchd 看到的是 exit -5，然后崩溃重启循环）。
+# 所以：**全局只建一个上下文，所有调用串行**，建失败就永久降级不再重试。
+_THS_V8_LOCK = threading.Lock()
+_THS_V8 = {"ctx": None, "dead": False}
+
+
+def _ths_v8_ctx():
+    """进程内唯一的 MiniRacer 上下文；不可用返回 None（调用方走降级）。"""
+    if _THS_V8["ctx"] is not None or _THS_V8["dead"]:
+        return _THS_V8["ctx"]
+    try:
+        import py_mini_racer
+        from akshare.datasets import get_ths_js
+        js = open(get_ths_js("ths.js"), encoding="utf-8").read()
+        ctx = py_mini_racer.MiniRacer()
+        ctx.eval(js)
+        _THS_V8["ctx"] = ctx
+        return ctx
+    except Exception as _e:
+        _THS_V8["dead"] = True
+        print("[WARN] THS v cookie 计算不可用，行业下钻将跳过 THS 兜底：%s" % _e)
+        return None
 
 
 def _ths_v_cookie():
@@ -996,14 +1137,20 @@ def _ths_v_cookie():
     now = _t.time()
     if _THS_V_COOKIE["v"] and now - _THS_V_COOKIE["ts"] < 4 * 3600:
         return _THS_V_COOKIE["v"]
-    import py_mini_racer
-    from akshare.datasets import get_ths_js
-    js = open(get_ths_js("ths.js"), encoding="utf-8").read()
-    ctx = py_mini_racer.MiniRacer()
-    ctx.eval(js)
-    _THS_V_COOKIE["v"] = ctx.call("v")
-    _THS_V_COOKIE["ts"] = now
-    return _THS_V_COOKIE["v"]
+    with _THS_V8_LOCK:                 # V8 上下文不可并发，串行算
+        if _THS_V_COOKIE["v"] and _t.time() - _THS_V_COOKIE["ts"] < 4 * 3600:
+            return _THS_V_COOKIE["v"]  # 等锁期间别人算完了
+        ctx = _ths_v8_ctx()
+        if ctx is None:
+            return None
+        try:
+            v = ctx.call("v")
+        except Exception as _e:
+            print("[WARN] THS v cookie 计算失败：%s" % _e)
+            return None
+        _THS_V_COOKIE["v"] = v
+        _THS_V_COOKIE["ts"] = _t.time()
+        return v
 
 
 def _ths_industry_name_map():
@@ -1037,10 +1184,14 @@ def _ths_industry_cons(name):
             or next((c for n, c in m.items() if key and (key in n or n in key)), None)
     if not code:
         raise LookupError(f"同花顺行业分类中无「{name}」")
+    _v = _ths_v_cookie()
+    if not _v:
+        # 算不出 v cookie 就别硬发请求 —— 让调用方走别的兜底源，别把异常甩到页面上
+        raise RuntimeError("THS v cookie 不可用，跳过同花顺兜底")
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                       "(KHTML, like Gecko) Chrome/89.0.4389.90 Safari/537.36",
-        "Cookie": f"v={_ths_v_cookie()}",
+        "Cookie": f"v={_v}",
     }
     base = f"https://q.10jqka.com.cn/thshy/detail/code/{code}/"
     seen = set()

@@ -147,6 +147,11 @@ intelligence_crawler.py / confirm_gui.py / popup_gui.py 等
 6. **密钥只在 `config/secrets.env`**（chmod 600 + gitignore）。源码里不得出现 token，
    也不得依赖 `~/.zshrc` 的环境变量。
 7. **路径不得写死用户目录**：一律由脚本位置或 `__file__` 推导，保证仓库搬到任何目录都能跑。
+8. **模拟盘与确认单是"成绩单"，不是下单通道，不得删除**（2026-11-30 用户拍板留）。
+   `backtest_database.json` + `pending_*_confirm` + `recap_confirm.py` 记的是这套战法两个多月的
+   实际表现（截至 11-30：65 份买入确认、18 份卖出确认、12 笔已完成，50 万 → 47.9 万），
+   同时是 `build_order_plan()` 计算可用资金的唯一来源。删了等于把成绩和资金口径一起抹掉。
+   要精简只删"对外通道"（推送、券商委托），不要动账本。
 
 ## 7. 新机引导（15 分钟）
 

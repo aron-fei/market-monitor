@@ -289,16 +289,35 @@ $PY -m pytest -q tests
 
 两台机器都能装、都能跑，代码完全一致。**唯一要守的规矩：同一时间只让一处跑调度链。**
 
-两台同时跑不会炸，但会各算各的：两份 `reports/`、两份模拟盘账本、闸门互相覆盖——之后你分不清哪份是真的。
+### 为什么？三个具体的冲突点
 
-换机流程：
+不是"会崩"，两台机器文件系统各自独立，谁也写不坏谁。问题是**状态只有一份真值，而系统没有仲裁机制**：
+
+| 冲突点 | 事实 | 两边同时跑会怎样 |
+| --- | --- | --- |
+| **模拟盘账本 + 确认单**（`reports/`） | 整个 `reports/` 被 `.gitignore` 排除，账本 `backtest_database.json` 和 65 份 `pending_buy_confirm_*.confirmed.json` **只在本地**，不在 git 里 | 新机 clone 下来是**空账本**（从 50 万重新开始），老机那份成交记录和可用资金过不去；两边各自演进成两套互相矛盾的持仓与资金，**没有工具能合并** |
+| **交易共振账本**（`data/resonance_backtest.json`、`data/resonance_ledger.jsonl`） | 这两个是 `data/` 里**仅有的被 git 跟踪**的运行时文件 | 两边都跑就两边都改，`git push` 时冲突的是**数据文件**；解决冲突等于"挑一份算数"，另一台的历史直接丢 |
+| **行情数据源** | akshare 打的是公开接口，按出口 IP 限流 | 同一网络（同一 NAT 出口）下请求量翻倍，容易撞限流；更麻烦的是两次抓取可能拿到不同快照——涨跌停家数、竞价快照这类"当日唯一真值"，两台各算一个，**两份报表都自称正确** |
+
+一句话：不是怕跑坏，是怕跑出**两个都自称权威的账本**，事后分不清哪份是真的。
+
+### 换机流程（四步，别漏第 2、3 步）
 
 ```bash
-# 老机：先停
+# ① 老机：先停调度链（否则导出的是跑到一半的状态）
 scripts/install_launchd.sh --uninstall
 
-# 新机：再装
+# ② 老机：导出运行状态（reports/ + data/ + config/ 打成一个 tar.gz）
+scripts/migrate_export.sh                       # 默认落到 ~/Desktop
+#    然后把 tar.gz 传到新机（AirDrop / scp 都行）
+
+# ③ 新机：导入（合并式，不删已有文件）
+scripts/migrate_import.sh ~/Downloads/market-monitor-migration_20261130.tar.gz
+
+# ④ 新机：装调度链
 scripts/install_launchd.sh
 ```
+
+做完 ③ 新机就继承了老机的账本、确认单和资金口径，不会从 50 万重新起算。
 
 只想在新机看盘、交易任务留在老机：新机 `scripts/install_launchd.sh --jobs flask` 即可（只装工作台）。

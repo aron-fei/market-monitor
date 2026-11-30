@@ -159,6 +159,32 @@ for m in dotenv google.genai; do
   "$PY" -c "import $m" 2>/dev/null && info "可选依赖 $m 已装" || info "可选依赖 $m 未装（相关 AI 功能自动跳过，不影响主链路）"
 done
 
+# ---- 3.1 akshare 版本守卫 ------------------------------------------------
+# akshare 1.20 起移除了本项目在用的 11 个函数（stock_zh_a_hist / stock_zh_a_spot /
+# stock_zh_index_spot_sina / tool_trade_date_hist_sina …）。装上 1.20 不会报错，
+# 只会所有时段都判「行情未就绪」，报告一张都出不来 —— 2026-11-30 新机就栽在这。
+_akver="$("$PY" -c 'import akshare;print(akshare.__version__)' 2>/dev/null || echo "")"
+if [ -z "$_akver" ]; then
+  :  # 上面已经报过缺依赖，这里不重复刷屏
+else
+  case "$_akver" in
+    1.18.*) ok "akshare $_akver（与代码兼容）" ;;
+    *)
+      if [ "$DO_INSTALL" = "1" ]; then
+        info "akshare $_akver 不兼容（1.20 起删了 11 个本项目在用的函数）→ 自动降到 1.18.x"
+        if "$PY" -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+             "akshare>=1.18.21,<1.19" >/dev/null 2>&1; then
+          ok "已降到 akshare $("$PY" -c 'import akshare;print(akshare.__version__)' 2>/dev/null)"
+        else
+          bad "akshare 降级失败，手动执行：$PY -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple 'akshare>=1.18.21,<1.19'"
+        fi
+      else
+        bad "akshare $_akver 不兼容（需 1.18.x）：$PY -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple 'akshare>=1.18.21,<1.19'"
+      fi
+      ;;
+  esac
+fi
+
 # ---- 4. 目录 ------------------------------------------------------------
 print -r -- "-- 4/7 目录"
 if [ "$CHECK_ONLY" = "1" ]; then

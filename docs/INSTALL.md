@@ -282,6 +282,7 @@ ls -lt reports | head                              # 应看到 pro_report_*.html
 | `No matching distribution found for numpy==2.1.3`（并列出 1.x 一串版本） | 你用的是系统自带的 `/usr/bin/python3`（3.9），版本太老，新版 numpy/pandas 不支持 | 别用系统 python 手装。直接 `scripts/bootstrap.sh --install`，它用 3.11+ 的解释器建 `.venv` 装依赖。已经手装过的一律忽略，运行环境是 `.venv` |
 | `pandas 2.2.3` 之类编译到一半失败 / 提示 `Requires-Python >=3.10` | 同上，解释器太老 | 同上 |
 | Homebrew Python 3.14+ 上依赖装不上（提示要源码编译、缺 wheel） | 太新的 Python 还没有对应预编译包 | `brew install python@3.13` 后：`BOOTSTRAP_PY=/opt/homebrew/bin/python3.13 scripts/bootstrap.sh --install`（脚本会把旧 `.venv` 改名 `.venv.bak.*` 并重建） |
+| 所有时段都**出不来报告**，`reports/slot_runner.log` 写「行情未就绪（连续 3 次探测沪深成交额均为 0）」 | akshare 装成了 1.20+，它删掉了本项目在用的 11 个函数（`stock_zh_a_hist` / `stock_zh_index_spot_sina` / `tool_trade_date_hist_sina` …），探针取不到数据就静默判「未就绪」 | `scripts/bootstrap.sh --install`（会自动降级到 1.18.x），或手动 `$PY -m pip install 'akshare>=1.18.21,<1.19'` |
 | `ModuleNotFoundError: akshare` | 依赖装在别的解释器里 | 用 `$PY -m pip` 装，`$PY` 必须是 `config/local.env` 里那个（走 venv 时是 `<仓库>/.venv/bin/python3`） |
 | 工作台白屏 / 接口 500 | 见 `reports/logs/flask.err.log` | 常见是缺数据文件，首次跑会自动生成 |
 | `launchctl bootstrap` 返回 `Input/output error 5` | bootout 后标签未释放 | 等 1~2 秒重试；`install_launchd.sh` 已内置 3 次重试 |

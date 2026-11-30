@@ -223,15 +223,43 @@ def is_suspended(name):
 
 
 def get_akshare_macro():
+    """三大指数涨跌幅 + 沪深两市成交额（亿元）。
+
+    2026-11-30：akshare 1.20 起把 stock_zh_index_spot_sina 等一批函数改名/移除，
+    原来直接 ak.stock_zh_index_spot_sina 会抛 AttributeError，被 except 吞成 0，
+    外部只看到「行情未就绪」，排查时完全看不出是版本问题。
+    这里改成按可用性挑函数，并把失败原因打出来。
+    """
     try:
-        indices = robust_call(ak.stock_zh_index_spot_sina)
-        sh = indices[indices['名称'] == '上证指数'].iloc[0]
-        sz = indices[indices['名称'] == '深证成指'].iloc[0]
-        cy = indices[indices['名称'] == '创业板指'].iloc[0]
-        
+        indices = None
+        for _fn in ("stock_zh_index_spot_sina", "stock_zh_index_spot_em", "stock_zh_index_spot"):
+            _f = getattr(ak, _fn, None)
+            if _f is None:
+                continue
+            try:
+                _df = robust_call(_f)
+                if _df is not None and len(_df) and "名称" in getattr(_df, "columns", []) \
+                        and "成交额" in getattr(_df, "columns", []):
+                    indices = _df
+                    break
+                print(f"[macro] {_fn} 返回结构不符（列={list(getattr(_df, 'columns', []))[:8]}）")
+            except Exception as e:
+                print(f"[macro] {_fn} 调用失败: {type(e).__name__}: {e}")
+        if indices is None:
+            print("[macro] 拿不到指数快照：akshare 版本可能不兼容（本项目需要 akshare<1.19）")
+            return 0.0, 0.0, 0.0, 0.0
+        sh = indices[indices['名称'] == '上证指数']
+        sz = indices[indices['名称'] == '深证成指']
+        cy = indices[indices['名称'] == '创业板指']
+        if sh.empty or sz.empty:
+            print("[macro] 指数快照里没有「上证指数/深证成指」行")
+            return 0.0, 0.0, 0.0, 0.0
+        sh, sz = sh.iloc[0], sz.iloc[0]
+        cy_pct = 0.0 if cy.empty else cy.iloc[0]['涨跌幅']
         total_vol = (sh['成交额'] + sz['成交额']) / 100000000
-        return sh['涨跌幅'], sz['涨跌幅'], cy['涨跌幅'], total_vol
+        return sh['涨跌幅'], sz['涨跌幅'], cy_pct, total_vol
     except Exception as e:
+        print(f"[macro] 异常: {type(e).__name__}: {e}")
         return 0.0, 0.0, 0.0, 0.0
 
 def _extract_plates(item):

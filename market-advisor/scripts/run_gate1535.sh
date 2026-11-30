@@ -131,7 +131,14 @@ if [ "${1:-}" = "--selftest" ]; then
   chk "review_gate.py 存在"           test -f "$MONITOR_DIR/review_gate.py"
   chk "闸门文件目录可写"              test -w "$REPORT_DIR"
   chk "工作台目录存在"                test -d "$MONITOR_DIR"
-  chk "工作台 API 可达"               curl -s --noproxy '*' -m 8 "http://127.0.0.1:8765/api/dashboard"
+  chk "app.py 存在"                   test -f "$MONITOR_DIR/app.py"
+  # 工作台是"装完 launchd 才有"的：bootstrap 阶段它本来就没起，
+  # 所以这里只能算提示，不能算失败（2026-11-30 修：新机首次安装必挂在这条）。
+  if curl -s --noproxy '*' -m 8 "http://127.0.0.1:8765/api/dashboard" >/dev/null 2>&1; then
+    print -r -- "  [PASS] 工作台 API 可达（已在运行）"
+  else
+    print -r -- "  [INFO] 工作台未启动（安装早期正常；装完 launchd 或手动 app.py 后再验）"
+  fi
   if [ -x "$PY" ]; then
     if "$PY" - "$MONITOR_DIR/review_gate.py" <<'PYEOF' >/dev/null 2>&1
 import ast, sys

@@ -114,13 +114,26 @@ git branch -M main
 # ---- 5. 自检：确认没有残留的个人信息 ----------------------------------
 print -r -- ""
 print -r -- "== 自检：敏感串扫描 =="
-LEFT="$(grep -rIl -E "williamli|aron-fei|FelixdeMac|immotors|/Users/[a-z]+/" . 2>/dev/null \
-        --exclude-dir=.git | head -5)"
+# 扫描用的模式来自私有清单，脚本本身不写任何真实标识
+_scan=()
+if [ -f "$SCRUB_FILE" ]; then
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) continue ;; esac
+    _scan+=("${line%%=*}")
+  done < "$SCRUB_FILE"
+fi
+_scan+=('/Users/[A-Za-z0-9._-]+/' '/home/[A-Za-z0-9._-]+/')   # 兜底：任何绝对家目录
+
+LEFT=""
+for pat in $_scan; do
+  hit="$(grep -rIl -E "$pat" . 2>/dev/null --exclude-dir=.git | head -3)"
+  [ -n "$hit" ] && LEFT="$LEFT
+$pat → $hit"
+done
 if [ -z "$LEFT" ]; then
   print -r -- "  ✓ 未发现个人标识 / 绝对家目录"
 else
-  print -r -- "  [!] 仍有命中，请人工确认："
-  print -r -- "$LEFT"
+  print -r -- "  [!] 仍有命中，请人工确认：$LEFT"
 fi
 
 print -r -- ""

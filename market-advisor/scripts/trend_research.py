@@ -25,9 +25,11 @@ for _proxy_key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "AL
 os.environ.setdefault("NO_PROXY", "*")
 
 # 工作台自选池（market-monitor）—— scope=trend 的票由趋势池接手（分账闭环，ADR-0050 附录）
+# 仓库根由本文件位置推导（<仓库>/market-advisor/scripts/）
+_REPO_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MONITOR_WATCHLIST_JSON = os.environ.get(
     "MA_MONITOR_WATCHLIST",
-    "/Users/williamli/Work/market-monitor/data/watchlist.json")
+    os.path.join(_REPO_DIR, "data", "watchlist.json"))
 WATCHLIST_THEME = "自选·趋势核心（工作台导入）"
 
 

@@ -25,12 +25,16 @@
 set -u
 
 STAGE="${1:-}"
-# 跨机可移植：路径全部参数化，默认值适配本机；新机器通过环境变量覆盖
+# 跨机可移植：路径全部由本脚本位置推导，本机差异只写在 config/local.env
+SCRIPT_DIR="${SCRIPT_DIR:-${0:A:h}}"          # <仓库>/market-advisor/scripts
+REPO_DIR="${REPO_DIR:-${SCRIPT_DIR:h:h}}"     # <仓库>
+# 载入本机配置与密钥（文件不存在则跳过，全部走内置默认值）
+for _envf in "$REPO_DIR/config/local.env" "$REPO_DIR/config/secrets.env"; do
+  [ -f "$_envf" ] && source "$_envf"
+done
 PY="${MARKET_PY:-/opt/homebrew/anaconda3/bin/python3}"
-SCRIPT_DIR="${SCRIPT_DIR:-${0:A:h}}"          # 由本脚本位置推导，不写死
-# 2026-11-27 重构：报表默认目录 = 仓库根/reports（单根架构）；
-# 旧机器 ~/Work/reports 为软链兼容入口，无需改 plist
-export MARKET_MONITOR_DIR="${MARKET_MONITOR_DIR:-$HOME/Work/market-monitor}"
+# 2026-11-27 重构：报表默认目录 = 仓库根/reports（单根架构）；旧机器 ~/Work/reports 为软链兼容入口
+export MARKET_MONITOR_DIR="${MARKET_MONITOR_DIR:-$REPO_DIR}"
 REPORT_DIR="${REPORTS_DIR:-$MARKET_MONITOR_DIR/reports}"
 export REPORTS_DIR="$REPORT_DIR"
 # 微信推送总开关（默认开；设 0 关闭）。token 读同目录 pushplus_token.txt 或环境变量 PUSHPLUS_TOKEN

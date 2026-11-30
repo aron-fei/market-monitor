@@ -11,10 +11,11 @@
   操作池 159 只中 91 只(59.5%)涨停；66 条建议实际成交仅 5 条(7.6%)；
   09:25 打板 5 条 0 成交、80% 当日涨停、60% 一字板。
 """
+import os
 import sys
 from datetime import datetime
 
-sys.path.insert(0, "/Users/williamli/.workbuddy/skills/market-advisor/scripts")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import market_scheduler as ms
 
 PASS, FAIL = 0, 0

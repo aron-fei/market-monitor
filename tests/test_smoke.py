@@ -42,7 +42,9 @@ class TestStaticRules(unittest.TestCase):
         gi = (ROOT / '.gitignore').read_text(encoding='utf-8')
         self.assertIn('data/access_key.json', gi)
         self.assertIn('portfolio.json', gi)
-        self.assertIn('.workbuddy/', gi)
+        # 2026-11-30 自包含改造：密钥/本机配置统一收口到 config/（取代旧的 .workbuddy/）
+        self.assertIn('config/local.env', gi)
+        self.assertIn('config/secrets.env', gi)
 
 
 class TestLogUtil(unittest.TestCase):

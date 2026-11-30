@@ -25,10 +25,12 @@ import argparse
 import subprocess
 from datetime import datetime, timedelta
 
+# 仓库根：由本文件位置推导（<仓库>/market-advisor/scripts/xxx.py），不写死用户路径
+_REPO_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 REPORTS_DIR = os.environ.get(
     "REPORTS_DIR",
     os.path.join(os.path.expanduser(
-        os.environ.get("MARKET_MONITOR_DIR", "/Users/williamli/Work/market-monitor")), "reports"))
+        os.environ.get("MARKET_MONITOR_DIR", _REPO_DIR)), "reports"))
 
 
 def load_real_holdings():

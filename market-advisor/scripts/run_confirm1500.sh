@@ -14,10 +14,15 @@
 # ---------------------------------------------------------------------------
 
 set -u
+SCRIPT_DIR="${SCRIPT_DIR:-${0:A:h}}"          # <仓库>/market-advisor/scripts
+REPO_DIR="${REPO_DIR:-${SCRIPT_DIR:h:h}}"     # <仓库>
+# 载入本机配置与密钥（文件不存在则跳过，全部走内置默认值）
+for _envf in "$REPO_DIR/config/local.env" "$REPO_DIR/config/secrets.env"; do
+  [ -f "$_envf" ] && source "$_envf"
+done
 PY="${MARKET_PY:-/opt/homebrew/anaconda3/bin/python3}"
-SCRIPT_DIR="${SCRIPT_DIR:-${0:A:h}}"
 # 2026-11-27 重构：报表默认目录 = 仓库根/reports（单根架构）；旧机 ~/Work/reports 为软链兼容
-MONITOR_DIR="${MARKET_MONITOR_DIR:-$HOME/Work/market-monitor}"
+MONITOR_DIR="${MARKET_MONITOR_DIR:-$REPO_DIR}"
 REPORT_DIR="${REPORTS_DIR:-$MONITOR_DIR/reports}"
 export MARKET_MONITOR_DIR="$MONITOR_DIR"
 export REPORTS_DIR="$REPORT_DIR"

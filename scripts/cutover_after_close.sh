@@ -79,7 +79,7 @@ for f in data/access_key.json data/suggestion_state.json data/watchlist.json por
     exit 1
   fi
 done
-REPORT_DIR="${REPORTS_DIR:-/Users/williamli/Work/market-monitor/reports}"
+REPORT_DIR="${REPORTS_DIR:-${MARKET_MONITOR_DIR:-$(cd "$(dirname "$0")/.." && pwd)}/reports}"
 for f in "$REPORT_DIR/slot_status.json" \
          "$REPORT_DIR/backtest_database.json"; do
   [ -f "$f" ] && echo "OK 跨项目红线保留 $f" || echo "[warn] 跨项目文件不存在（可能本就未生成）: $f"

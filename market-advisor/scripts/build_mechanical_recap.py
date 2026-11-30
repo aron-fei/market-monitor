@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-机械版盘后复盘 recap_<date>.md 生成器（2026-11-27 新增，ADR：无 AI 兜底）
+机械版盘后复盘 recap_<date>.md 生成器（2026-11-27 新增）
 ====================================================================
-背景：recap_*.md 原本由 WorkBuddy 应用内 15:30 automation（agent 分析）撰写。
-      应用离线 = recap 断档（11-20/23/24 三天缺失即此因）。本脚本挂进
-      run_slot.sh「盘后复盘」槽尾部（闸门钩子之后），纯文件拼装、零网络、
-      零 AI，launchd 自跑，保证每天都有一份 recap 骨架。
+背景：recap_*.md 早期依赖桌面应用内的 agent 撰写，应用离线即断档
+      （11-20/23/24 三天缺失即此因）。本脚本是**唯一** recap 生成器：
+      挂进 run_slot.sh「盘后复盘」槽尾部（闸门钩子之后），纯文件拼装、
+      零网络、零 AI、零外部应用，launchd 自跑，保证每天都有一份 recap。
 
 口径铁律（SKILL.md Pitfalls 2026-11-26）：
   涨跌停家数一律用 akshare 股池实数口径 —— 本脚本直接取闸门 stage_signals
   （zt_count/dt_count 口径），不引用 breadth 估算，不自算。
 
-优先级：recap_<date>.md 已存在（AI 版）→ 跳过不覆盖；--force 强制覆盖。
+覆盖策略：recap_<date>.md 已存在 → 默认跳过（保护人工修订）；--force 强制覆盖。
 用法：
   build_mechanical_recap.py                     # 生成今日
   build_mechanical_recap.py --date 2026-11-27   # 指定日期
@@ -187,9 +187,10 @@ def sec_files(date_str):
 def build(date_str):
     gate, err = _load(GATE)
     if gate:
-        if gate.get("source_review_date") != date_str:
-            print("[WARN] 闸门 source_review_date=%s ≠ %s（明日闸门可能未生成，段落用现值）"
-                  % (gate.get("source_review_date"), date_str))
+        # 闸门约束的是「哪天交易」看 asof；source_review_date 是它的依据日，差一天属正常
+        if str(gate.get("asof")) != date_str:
+            print("[WARN] 闸门 asof=%s ≠ %s（今日闸门可能未生成，段落用现值）"
+                  % (gate.get("asof"), date_str))
     else:
         print("[WARN] trade_gate.json 读取失败：%s（段落④将缺失）" % err)
     applied, _ = _load(APPLIED)
@@ -197,7 +198,7 @@ def build(date_str):
     out = ["# 盘后复盘（机械版）· %s" % date_str, ""]
     out.append("> ⚙️ **本文件由 launchd 15:30 盘后复盘槽自动拼装**（build_mechanical_recap.py），"
                "零 AI 分析，全部数据来自落盘文件、口径与闸门同源。"
-               "若当日存在 agent 撰写的 AI 版 recap，本文件不会生成/会被 AI 版覆盖优先。")
+               "如需人工补充观点，直接在本文件末尾追加（--force 重跑会覆盖，注意先备份）。")
     out.append("")
     if gate:
         out += sec_market(gate, date_str)
@@ -241,7 +242,7 @@ def main():
     force = "--force" in args
     target = os.path.join(REPORTS_DIR, "recap_%s.md" % date_str)
     if os.path.exists(target) and not force:
-        print("[SKIP] %s 已存在（AI 版优先），不加 --force 不覆盖" % target)
+        print("[SKIP] %s 已存在（保护已有内容），不加 --force 不覆盖" % target)
         sys.exit(0)
     if not os.path.exists(GATE):
         print("[ERROR] 缺 trade_gate.json，先跑闸门再生成复盘")

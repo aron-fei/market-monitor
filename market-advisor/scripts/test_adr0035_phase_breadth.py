@@ -14,10 +14,11 @@
      - 一字开盘涨停候选 → 只出 INFO 跳过派单，不出 BUY_LIMIT。
      - 盘中封板（非一字开盘）候选 → 正常 BUY_LIMIT 排队打板。
 """
+import os
 import sys
 import types
 
-sys.path.insert(0, "/Users/williamli/.workbuddy/skills/market-advisor/scripts")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import market_scheduler as ms
 
 PASS, FAIL = 0, 0

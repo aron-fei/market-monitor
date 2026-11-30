@@ -1,6 +1,16 @@
 # market-monitor 项目级忽略规则（2026-11-05 体检 P0-2）
 # 注意：*.bak* / *.orig / *.rej 由全局 ~/.gitignore_global 统一忽略，此处不重复。
 
+# ---- 本机配置与密钥（每台机器各一份，绝不入库）----
+# config/*.env.example 是模板，必须入库；下面两行是实盘配置
+config/local.env
+config/secrets.env
+config/*.env.local
+
+# ---- config/ 运行期密钥（迁移后统一收口，绝不入库）----
+config/pushplus_token.txt
+config/broker_config.json
+
 # ---- 密钥 / 隐私 / 用户资产数据（绝不入库）----
 data/access_key.json
 portfolio.json
@@ -41,6 +51,9 @@ data/watchlist.json
 __pycache__/
 *.py[cod]
 *.log
+
+# ---- 定时任务预演产物（install_launchd.sh --dry-run 生成，可随时重建）----
+deploy/launchd/out/
 
 # ---- 数据 cutover 归档快照（可逆，不入库）----
 .archive/

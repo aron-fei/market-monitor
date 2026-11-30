@@ -5,8 +5,10 @@
 PORT=8765
 LOG=/tmp/market-monitor.log
 PIDFILE=/tmp/market-monitor.pid
-PY=/opt/homebrew/anaconda3/bin/python3
-APP_DIR=/Users/williamli/Work/market-monitor
+# 仓库根 = 本脚本所在目录（不写死用户路径）；本机差异读 config/local.env
+APP_DIR="$(cd "$(dirname "$0")" && pwd)"
+[ -f "$APP_DIR/config/local.env" ] && . "$APP_DIR/config/local.env"
+PY="${MARKET_PY:-/opt/homebrew/anaconda3/bin/python3}"
 
 while true; do
   # 用端口检测（最可靠）：8765 有 LISTEN 就视为存活

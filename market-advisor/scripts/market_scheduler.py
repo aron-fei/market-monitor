@@ -20,9 +20,10 @@ _WECHAT_THREADS = []
 
 warnings.filterwarnings('ignore')
 
-# 目录与日志路径设定（跨机可移植：环境变量可覆盖，默认指向本机实际路径）
-# 工作台(market-monitor)仓库根；其它机器通过 MARKET_MONITOR_DIR 覆盖
-MARKET_MONITOR_DIR = os.environ.get("MARKET_MONITOR_DIR", "/Users/williamli/Work/market-monitor")
+# 目录与日志路径设定（跨机可移植：环境变量可覆盖；默认由本文件位置推导）
+# 本文件在 <仓库>/market-advisor/scripts/，上溯三层即仓库根
+_REPO_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+MARKET_MONITOR_DIR = os.environ.get("MARKET_MONITOR_DIR", _REPO_DIR)
 # 2026-11-27 重构：报表目录并入仓库根 reports/（单根架构）；
 # 旧机器 ~/Work/reports 为软链兼容入口，新机克隆即同结构
 REPORTS_DIR = os.environ.get(
@@ -102,8 +103,11 @@ def get_pushplus_token():
     if t:
         return t
     try:
-        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pushplus_token.txt")
-        if os.path.exists(p):
+        # 优先 <仓库>/config/pushplus_token.txt，回退脚本目录（兼容旧机）
+        for p in (os.path.join(_REPO_DIR, "config", "pushplus_token.txt"),
+                  os.path.join(os.path.dirname(os.path.abspath(__file__)), "pushplus_token.txt")):
+            if not os.path.exists(p):
+                continue
             with open(p, "r", encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
@@ -3417,11 +3421,12 @@ def get_ai_sector_analysis(sector_name):
     from google.genai import types
     from dotenv import load_dotenv
     
-    # Load dotenv from my-chatbot/.env where GEMINI_API_KEY resides
-    load_dotenv(os.environ.get("MA_CHATBOT_ENV", "/Users/williamli/Work/Python_Project/my-chatbot/.env"))
+    # 密钥统一从 <仓库>/config/secrets.env 读取（可选增强，缺省则返回降级文案）
+    load_dotenv(os.environ.get("MA_SECRETS_ENV",
+                               os.path.join(_REPO_DIR, "config", "secrets.env")), override=False)
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
-        return "  (未找到 GEMINI_API_KEY，无法进行 AI 题材因果深度逆向检索)"
+        return "  (未配置 GEMINI_API_KEY，AI 题材深度检索已跳过)"
         
     # Inject proxies for China network proxy bypass
     orig_http = os.environ.get("HTTP_PROXY")

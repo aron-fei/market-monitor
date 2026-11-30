@@ -11,13 +11,15 @@ from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 
-# Load dotenv from my-chatbot/.env where GEMINI_API_KEY resides
-load_dotenv("/Users/williamli/Work/Python_Project/my-chatbot/.env")
+# 仓库根：由本文件位置推导（<仓库>/market-advisor/scripts/），不写死用户路径
+_REPO_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 可选密钥统一从 <仓库>/config/secrets.env 读取（已存在的真实环境变量优先，不覆盖）
+load_dotenv(os.path.join(_REPO_DIR, "config", "secrets.env"), override=False)
 
 REPORTS_DIR = os.environ.get(
     "REPORTS_DIR",
     os.path.join(os.path.expanduser(
-        os.environ.get("MARKET_MONITOR_DIR", "/Users/williamli/Work/market-monitor")), "reports"))
+        os.environ.get("MARKET_MONITOR_DIR", _REPO_DIR)), "reports"))
 INTEL_FILE = os.path.join(REPORTS_DIR, 'market_intel_briefs.json')
 
 # Gemini 候选模型：增强模式可用时自动回退
@@ -25,7 +27,8 @@ GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", "ge
 
 api_key = os.getenv("GEMINI_API_KEY")
 if not api_key:
-    print("[Intel Crawler] Error: GEMINI_API_KEY not found in .env")
+    # 可选增强：未配密钥就跳过，退出码 0，不阻塞主链路
+    print("[Intel Crawler] 未配置 GEMINI_API_KEY（config/secrets.env），跳过 AI 题材增强检索")
     sys.exit(0)
 
 

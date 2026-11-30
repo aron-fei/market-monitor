@@ -23,7 +23,7 @@ import subprocess
 import sys
 import unittest
 
-SCRIPTS = "/Users/williamli/.workbuddy/skills/market-advisor/scripts"
+SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 MONITOR = "/Users/williamli/Work/market-monitor"
 REPORTS = "/Users/williamli/Work/reports"
 PY = "/opt/homebrew/anaconda3/bin/python3"

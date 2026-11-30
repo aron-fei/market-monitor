@@ -22,11 +22,16 @@ import json
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(HERE, "broker_config.json")
+# 券商客户端配置：先找 <仓库>/config/broker_config.json，回退脚本目录（兼容旧机）
+_REPO_DIR = os.path.dirname(os.path.dirname(HERE))
+CONFIG_PATH = os.environ.get("BROKER_CONFIG_PATH") or (
+    os.path.join(_REPO_DIR, "config", "broker_config.json")
+    if os.path.exists(os.path.join(_REPO_DIR, "config", "broker_config.json"))
+    else os.path.join(HERE, "broker_config.json"))
 REPORTS_DIR = os.environ.get(
     "REPORTS_DIR",
     os.path.join(os.path.expanduser(
-        os.environ.get("MARKET_MONITOR_DIR", "/Users/williamli/Work/market-monitor")), "reports"))
+        os.environ.get("MARKET_MONITOR_DIR", _REPO_DIR)), "reports"))
 LOG_PATH = os.path.join(REPORTS_DIR, "broker_exec_log.jsonl")
 
 

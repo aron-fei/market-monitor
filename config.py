@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent
 REPORTS_DIR = Path(os.environ.get("REPORTS_DIR", str(BASE_DIR / "reports")))
 MARKET_ADVISOR_SCRIPT = Path(os.environ.get(
     "MARKET_ADVISOR_SCRIPT",
-    str(Path.home() / ".workbuddy/skills/market-advisor/scripts/market_scheduler.py")))
+    str(BASE_DIR / "market-advisor" / "scripts" / "market_scheduler.py")))
 
 # ---------------- 刷新间隔（秒） ----------------
 INDEX_INTERVAL = 5        # 指数快照（腾讯批量，~0.1s）

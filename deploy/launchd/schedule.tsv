@@ -1,0 +1,25 @@
+# market-monitor 定时任务定义（唯一事实源）
+# ----------------------------------------------------------------------------
+# 本文件是**唯一**的 schedule 定义处。要改时间 / 加任务 / 停任务，只改这里，
+# 然后跑：  bash scripts/install_launchd.sh
+#
+# 列说明（TAB 分隔，不要用空格对齐）：
+#   label    launchd 标签（com.marketadvisor.* / com.marketmonitor.*）
+#   kind     slot = 盘中时段报告 | gate = 盘后闸门 | daemon = 常驻服务
+#   time     触发时间 HH:MM（daemon 填 -）
+#   entry    相对 market-advisor/scripts/ 的入口脚本；daemon 填相对仓库根的 python 入口
+#   args     传给 entry 的参数（无则填 -）
+#   flags    额外键值，逗号分隔，目前支持：ProcessType=Background / KeepAlive=1 / RunAtLoad=1
+#
+# 交易日历：所有 slot/gate 任务只在周一至周五（Weekday 1-5）触发；
+#           节假日不判断，靠闸门里的「今日休市」逻辑自然跳过。
+# ----------------------------------------------------------------------------
+com.marketadvisor.slot0925	slot	09:25	run_slot.sh	09:25	-
+com.marketadvisor.slot1040	slot	10:40	run_slot.sh	10:40	-
+com.marketadvisor.slot1140	slot	11:40	run_slot.sh	11:40	-
+com.marketadvisor.slot1340	slot	13:40	run_slot.sh	13:40	-
+com.marketadvisor.slot1440	slot	14:40	run_slot.sh	14:40	-
+com.marketadvisor.confirm1500	slot	15:00	run_confirm1500.sh	-	-
+com.marketadvisor.slot1530	slot	15:30	run_slot.sh	盘后复盘	-
+com.marketadvisor.gate1535	gate	15:35	run_gate1535.sh	-	ProcessType=Background
+com.marketmonitor.flask	daemon	-	app.py	-u	KeepAlive=1,RunAtLoad=1

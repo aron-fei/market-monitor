@@ -296,23 +296,42 @@ ls -lt reports | head                              # 应看到 pro_report_*.html
 
 ---
 
-## 9. 两台机器怎么分工
+## 9. 多机 / 多人部署
 
-两台机器都能装、都能跑，代码完全一致。**唯一要守的规矩：同一时间只让一处跑调度链。**
+**没有"主从"或"绑定机器"这回事。** 每台机器 clone 一份，就是一份完全独立、可自我运转的实例；
+谁的机器跑，产物就只落在谁的磁盘上。别人 clone 你的仓库去跑，不会碰到你的报表、账本、端口。
 
-### 为什么？三个具体的冲突点
+### 9.1 什么共享，什么不共享
 
-不是"会崩"，两台机器文件系统各自独立，谁也写不坏谁。问题是**状态只有一份真值，而系统没有仲裁机制**：
+| 内容 | 位置 | 是否进 git | 说明 |
+| --- | --- | --- | --- |
+| 代码、配置模板、调度定义、文档 | 仓库根 / `config/*.example` / `deploy/launchd/schedule.tsv` | ✅ 是 | 唯一的共享物，靠 git 同步 |
+| 报表、账本、确认单、日志 | `reports/` | ❌ 否 | 每台机器各自的成绩单，从 50 万开始，互不相干 |
+| 运行时缓存与状态 | `data/`（除少量静态字典） | ❌ 否 | 2026-11-30 起 `data/resonance_*.json*` 也已移出版本控制——它们以前被跟踪，谁跑完 push 就会覆盖别人的历史 |
+| 本机配置（解释器路径、端口、密钥） | `config/local.env`、`config/secrets.env` | ❌ 否 | 每台机器一份，chmod 600 |
+| Python 环境 | `<仓库>/.venv/` | ❌ 否 | 每台机器自己建，互不影响 |
 
-| 冲突点 | 事实 | 两边同时跑会怎样 |
-| --- | --- | --- |
-| **模拟盘账本 + 确认单**（`reports/`） | 整个 `reports/` 被 `.gitignore` 排除，账本 `backtest_database.json` 和 65 份 `pending_buy_confirm_*.confirmed.json` **只在本地**，不在 git 里 | 新机 clone 下来是**空账本**（从 50 万重新开始），老机那份成交记录和可用资金过不去；两边各自演进成两套互相矛盾的持仓与资金，**没有工具能合并** |
-| **交易共振账本**（`data/resonance_backtest.json`、`data/resonance_ledger.jsonl`） | 这两个是 `data/` 里**仅有的被 git 跟踪**的运行时文件 | 两边都跑就两边都改，`git push` 时冲突的是**数据文件**；解决冲突等于"挑一份算数"，另一台的历史直接丢 |
-| **行情数据源** | akshare 打的是公开接口，按出口 IP 限流 | 同一网络（同一 NAT 出口）下请求量翻倍，容易撞限流；更麻烦的是两次抓取可能拿到不同快照——涨跌停家数、竞价快照这类"当日唯一真值"，两台各算一个，**两份报表都自称正确** |
+所以：**N 台机器 = N 份独立数据 + 1 份共享代码**，天然不打架。唯一需要人工约定的是——同一台机器的同一时段别开两个调度器（比如 launchd 和手动脚本同时跑），那会自己跟自己抢。
 
-一句话：不是怕跑坏，是怕跑出**两个都自称权威的账本**，事后分不清哪份是真的。
+### 9.2 新机器上跑起来（三步，不涉及任何别的机器）
 
-### 换机流程（四步，别漏第 2、3 步）
+```bash
+git clone git@github.com:aron-fei/market-monitor.git
+cd market-monitor
+scripts/bootstrap.sh --install      # 建 venv、装依赖、生成 config/local.env、自检
+scripts/install_launchd.sh          # 装 11 个定时任务 + 启动工作台
+zsh scripts/status.sh               # 一屏体检
+```
+
+新克隆的仓库没有 `reports/`、没有 `data/` 的运行时文件——`config.py` 会自动建目录，
+账本为空时按 50 万初始化，无需任何手工准备。
+
+想开第二个实例做实验（同一台机器）：`WORKBENCH_PORT=8766` 或写进那个副本的 `config/local.env`，
+端口错开即可，两边数据也各在各的目录里。
+
+### 9.3 换机（把一份已有成绩单搬到新机）
+
+同一时间只让一处跑调度链，否则会得到两份都自称权威的账本，事后无法合并。
 
 ```bash
 # ① 老机：先停调度链（否则导出的是跑到一半的状态）
@@ -329,6 +348,6 @@ scripts/migrate_import.sh ~/Downloads/market-monitor-migration_20261130.tar.gz
 scripts/install_launchd.sh
 ```
 
-做完 ③ 新机就继承了老机的账本、确认单和资金口径，不会从 50 万重新起算。
+从零开始、不需要老账单时跳过 ②③，直接在新机 `bootstrap.sh --install` + `install_launchd.sh`。
 
-只想在新机看盘、交易任务留在老机：新机 `scripts/install_launchd.sh --jobs flask` 即可（只装工作台）。
+只想在某台机器看盘、不参与调度：`scripts/install_launchd.sh --jobs flask`（只装工作台）。

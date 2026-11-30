@@ -3,11 +3,46 @@
 import os
 from pathlib import Path
 
-# ---- 统一路径基准（体检 P2-5）：其余模块一律从这里取，不再写死 /Users/... ----
+# ---- 本机配置（每台机器私有，不入库）--------------------------------------
+# 2026-11-30：config/local.env 之前只有 shell 脚本会 source，app.py 走 launchd
+# 启动时完全读不到 —— 于是 local.env 里写的 WORKBENCH_PORT 形同虚设，端口实际
+# 仍被写死。这里在 import 时就载入，所有 Python 入口（app.py / market_scheduler
+# / market_review / resonance）自动生效。
+# 规则：已存在的环境变量优先（命令行临时覆盖不被文件吃掉），文件只补空缺。
 BASE_DIR = Path(__file__).resolve().parent
+
+
+def _load_local_env(path=None):
+    """极简 .env 解析（不引入 python-dotenv 硬依赖），只补未设置的环境变量。"""
+    f = Path(path) if path else (BASE_DIR / "config" / "local.env")
+    if not f.is_file():
+        return
+    try:
+        for raw in f.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
+    except Exception as e:          # 配置读坏不能拖垮整个进程，但要显式说出来
+        print("[WARN] 读取 %s 失败：%s" % (f, e))
+
+
+_load_local_env()
+
+# ---- 统一路径基准（体检 P2-5）：其余模块一律从这里取，不再写死 /Users/... ----
 # 2026-11-27 重构：报表目录并入仓库根（单根架构），默认 BASE_DIR/reports；
 # 旧机器 ~/Work/reports 已是软链兼容入口；新机克隆即得同结构。
 REPORTS_DIR = Path(os.environ.get("REPORTS_DIR", str(BASE_DIR / "reports")))
+# 新克隆的仓库没有 reports/（产物不入库）—— 这里兜底建出来，
+# 保证「clone → 跑」不需要任何手工准备目录。
+try:
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+except OSError as _e:
+    print("[WARN] 无法创建报表目录 %s：%s" % (REPORTS_DIR, _e))
 MARKET_ADVISOR_SCRIPT = Path(os.environ.get(
     "MARKET_ADVISOR_SCRIPT",
     str(BASE_DIR / "market-advisor" / "scripts" / "market_scheduler.py")))
@@ -593,5 +628,7 @@ ZT_THEME_RULES = [
 # ---------------- 服务 ----------------
 # 0.0.0.0 = 监听所有网卡：允许同局域网手机直连（127.0.0.1 访问仍放行）
 # 安全：非本机访问由 app.py 的访问密钥门禁保护（data/access_key.json）
-HOST = "0.0.0.0"
-PORT = 8765
+# 监听地址：默认只绑本机回环（工作台无鉴权，不该默认暴露到局域网）。
+# 需要用手机/另一台电脑访问时，在 config/local.env 写 WORKBENCH_HOST=0.0.0.0
+HOST = os.environ.get("WORKBENCH_HOST", "127.0.0.1")
+PORT = int(os.environ.get("WORKBENCH_PORT", "8765"))

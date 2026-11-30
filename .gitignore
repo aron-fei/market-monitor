@@ -82,3 +82,8 @@ zt_snap.yaml
 .vscode/
 .idea/
 .DS_Store
+
+# 运行时状态：每台机器/每个使用者各自一份，绝不入库（2026-11-30）
+# 这类文件以前被跟踪，谁 clone 后跑一次、再 push，就会把别人的数据覆盖掉。
+data/resonance_backtest.json
+data/resonance_ledger.jsonl

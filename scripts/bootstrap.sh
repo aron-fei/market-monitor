@@ -75,10 +75,20 @@ else
   bad "缺依赖:$MISS"
   if [ "$DO_INSTALL" = "1" ]; then
     print -r -- "  → 用清华镜像安装…"
+    # 两份清单都要装：MA 那份给调度链（akshare/pandas…），根那份补 flask 等工作台依赖。
+    # 2026-11-30 修：原来只装 MA 那份，新机缺 flask，工作台起不来。
     "$PY" -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
-      -r "$MA_DIR/requirements.txt" && ok "依赖安装完成" || bad "pip 安装失败（看上面报错）"
+      -r "$MA_DIR/requirements.txt" && ok "调度链依赖安装完成" || bad "调度链依赖安装失败（看上面报错）"
+    if [ -f "$REPO_DIR/requirements.txt" ]; then
+      "$PY" -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        -r "$REPO_DIR/requirements.txt" && ok "工作台依赖安装完成（flask 等）" || bad "工作台依赖安装失败（看上面报错）"
+    else
+      info "根 requirements.txt 不存在，跳过工作台依赖"
+    fi
   else
-    info "补装命令： $PY -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r market-advisor/scripts/requirements.txt"
+    info "补装命令（两份都要）："
+    print -r -- "    $PY -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r market-advisor/scripts/requirements.txt"
+    print -r -- "    $PY -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt"
   fi
 fi
 # 可选项：缺失只降级，不算失败

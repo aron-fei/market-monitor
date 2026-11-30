@@ -15,6 +15,7 @@
 # ============================================================================
 
 set -u
+setopt null_glob   # 没有匹配文件时当空列表处理（否则 zsh 直接报 no matches found）
 SCRIPT_DIR="${0:A:h}"
 REPO_DIR="${REPO_DIR:-${SCRIPT_DIR:h}}"
 MA_DIR="$REPO_DIR/market-advisor/scripts"
@@ -108,7 +109,8 @@ say "-- 5. 最近错误（各任务 stderr 末行）"
 ERRN=0
 for f in "$REPORTS"/logs/*.err.log; do
   [ -f "$f" ] || continue
-  last="$(tail -c 2000 "$f" 2>/dev/null | grep -v '^\s*$' | tail -1)"
+  # tr '\r' '\n'：日志里的 tqdm 进度条用回车覆盖同一行，不转换会把整行体检标题顶掉
+  last="$(tail -c 2000 "$f" 2>/dev/null | tr '\r' '\n' | grep -v '^[[:space:]]*$' | grep -vE '^[0-9]+%\||it/s\]$' | tail -1)"
   if [ -n "$last" ]; then
     say "  ${${f:t}:r}: ${last[1,110]}"
     ERRN=$((ERRN+1))

@@ -163,7 +163,14 @@ log "=== start ==="
 START_TS=$(date +%s)
 
 run_scheduler() {
-  "$PY" -u market_scheduler.py "$STAGE" >> "$RUNNER_LOG" 2>&1
+  # --force 必须一并转发给 market_scheduler.py，否则只绕过了本脚本的防重复锁，
+  # 调度器内部的「时段窗口 / 行情就绪」拦截照旧生效，文档里说的手动补跑等于没生效。
+  # （2026-11-30 修：实测 run_slot.sh 14:40 --force 仍被时段窗口拦下）
+  if [ "$FORCE" -eq 1 ]; then
+    "$PY" -u market_scheduler.py "$STAGE" --force >> "$RUNNER_LOG" 2>&1
+  else
+    "$PY" -u market_scheduler.py "$STAGE" >> "$RUNNER_LOG" 2>&1
+  fi
 }
 
 run_scheduler

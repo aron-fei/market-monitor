@@ -262,6 +262,15 @@ $PY -m pytest -q tests
 - `[!] 缺 recap_<今天>.md` —— 15:30 才生成，开盘前看是正常的
 - `[!] 缺 pro_report_*` —— 首个时段（09:25）没到，正常
 
+**想在装完当天就确认整条链路能出东西**（空账本首跑，不等到下一个交易时段）：
+
+```bash
+market-advisor/scripts/run_slot.sh 14:40 --force   # --force 绕过时段窗口，真跑一次
+ls -lt reports | head                              # 应看到 pro_report_*.html / order_plan_1440.json
+```
+
+首次跑会自动把 `reports/backtest_database.json` 初始化成 50 万起始资金。干净 clone 实测：报告正常产出、账本初始化、日志零报错。
+
 ---
 
 ## 8. 常见失败处置

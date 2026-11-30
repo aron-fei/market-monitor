@@ -42,7 +42,9 @@ print -r -- "-- 1/7 系统"
 # ---- 2. Python ----------------------------------------------------------
 print -r -- "-- 2/7 Python"
 [ -f "$REPO_DIR/config/local.env" ] && . "$REPO_DIR/config/local.env"
-PY="${MARKET_PY:-}"
+# BOOTSTRAP_PY 可强制指定基础解释器：新机 Python 太新、依赖没有预编译包时，
+# brew install python@3.13 之后用 BOOTSTRAP_PY=/opt/homebrew/bin/python3.13 重跑。
+PY="${BOOTSTRAP_PY:-${MARKET_PY:-}}"
 if [ -z "$PY" ] || [ ! -x "$PY" ]; then
   for c in /opt/homebrew/anaconda3/bin/python3 "$HOME/anaconda3/bin/python3" \
            "$HOME/miniconda3/bin/python3" /opt/homebrew/bin/python3 /usr/bin/python3; do
@@ -56,6 +58,10 @@ else
   ok "python $PVER  $PY"
   awk -v v="$PVER" 'BEGIN{split(v,a,".");exit !(a[1]>3 || (a[1]==3 && a[2]>=9))}' \
     && ok "版本 ≥ 3.9" || bad "版本过低（需 3.9+，推荐 3.11/3.12）"
+  # 3.14+ 太新时部分库还没有预编译包；requirements 已写下限，通常能取到新版轮子，
+  # 万一还是报 No matching distribution，用 BOOTSTRAP_PY 指到 python@3.13 重跑。
+  awk -v v="$PVER" 'BEGIN{split(v,a,".");exit !(a[1]>3 || (a[1]==3 && a[2]>=14))}' \
+    && info "Python 较新（$PVER）：装依赖失败时见 docs/INSTALL.md §8（可 BOOTSTRAP_PY 指到 3.13）"
 fi
 
 # ---- 2.1 PEP 668：受管 Python 自动改走仓库内 venv -------------------------
@@ -73,8 +79,18 @@ else
   [ -n "$_pep_mark" ] && [ -e "$_pep_mark" ] && PEP668=1
 fi
 if [ "$PEP668" = "1" ]; then
+  # 已有 .venv 但基础 Python 换了版本（例如 3.15 装不上依赖、改用 python@3.13）→ 重建，
+  # 否则会一直复用那个装不上 wheel 的旧 venv。旧目录改名保留，不直接删。
+  _vver=""
   if [ -x "$VENV_DIR/bin/python3" ]; then
-    info "受管 Python（PEP 668）→ 复用已有 .venv"
+    _vver="$("$VENV_DIR/bin/python3" -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null)"
+  fi
+  if [ -n "$_vver" ] && [ "$_vver" != "$PVER" ]; then
+    info "已有 .venv 是 Python $_vver，与当前 $PVER 不一致 → 重建（旧目录留作 .venv.bak.$_vver）"
+    mv "$VENV_DIR" "$VENV_DIR.bak.$_vver" 2>/dev/null || rm -rf "$VENV_DIR"
+  fi
+  if [ -x "$VENV_DIR/bin/python3" ]; then
+    info "受管 Python（PEP 668）→ 复用已有 .venv（Python $_vver）"
     PY="$VENV_DIR/bin/python3"
   elif [ "$CHECK_ONLY" = "1" ]; then
     info "受管 Python（PEP 668），需要 .venv —— 直接跑一次 scripts/bootstrap.sh 会自动创建"
@@ -115,10 +131,10 @@ else
     # 两份清单都要装：MA 那份给调度链（akshare/pandas…），根那份补 flask 等工作台依赖。
     # 2026-11-30 修：原来只装 MA 那份，新机缺 flask，工作台起不来。
     "$PY" -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
-      -r "$MA_DIR/requirements.txt" && ok "调度链依赖安装完成" || bad "调度链依赖安装失败（看上面报错）"
+      -r "$MA_DIR/requirements.txt" && ok "调度链依赖安装完成" || bad "调度链依赖安装失败（看上面报错；No matching distribution 见 docs/INSTALL.md §8）"
     if [ -f "$REPO_DIR/requirements.txt" ]; then
       "$PY" -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
-        -r "$REPO_DIR/requirements.txt" && ok "工作台依赖安装完成（flask 等）" || bad "工作台依赖安装失败（看上面报错）"
+        -r "$REPO_DIR/requirements.txt" && ok "工作台依赖安装完成（flask 等）" || bad "工作台依赖安装失败（看上面报错；No matching distribution 见 docs/INSTALL.md §8）"
     else
       info "根 requirements.txt 不存在，跳过工作台依赖"
     fi

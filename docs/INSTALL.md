@@ -270,6 +270,9 @@ $PY -m pytest -q tests
 | --- | --- | --- |
 | `bootstrap.sh` 报 `[FAIL] 找不到 python3` | 没装或路径没写进 local.env | 第 3 节装 Python，把 `MARKET_PY` 填进 `config/local.env` |
 | `error: externally-managed-environment` | Homebrew python 的 PEP 668 限制（不是权限问题） | 直接跑 `scripts/bootstrap.sh`，会自动建 `.venv` 并改 `MARKET_PY`；手写见 §4.1 |
+| `No matching distribution found for numpy==2.1.3`（并列出 1.x 一串版本） | 你用的是系统自带的 `/usr/bin/python3`（3.9），版本太老，新版 numpy/pandas 不支持 | 别用系统 python 手装。直接 `scripts/bootstrap.sh --install`，它用 3.11+ 的解释器建 `.venv` 装依赖。已经手装过的一律忽略，运行环境是 `.venv` |
+| `pandas 2.2.3` 之类编译到一半失败 / 提示 `Requires-Python >=3.10` | 同上，解释器太老 | 同上 |
+| Homebrew Python 3.14+ 上依赖装不上（提示要源码编译、缺 wheel） | 太新的 Python 还没有对应预编译包 | `brew install python@3.13` 后：`BOOTSTRAP_PY=/opt/homebrew/bin/python3.13 scripts/bootstrap.sh --install`（脚本会把旧 `.venv` 改名 `.venv.bak.*` 并重建） |
 | `ModuleNotFoundError: akshare` | 依赖装在别的解释器里 | 用 `$PY -m pip` 装，`$PY` 必须是 `config/local.env` 里那个（走 venv 时是 `<仓库>/.venv/bin/python3`） |
 | 工作台白屏 / 接口 500 | 见 `reports/logs/flask.err.log` | 常见是缺数据文件，首次跑会自动生成 |
 | `launchctl bootstrap` 返回 `Input/output error 5` | bootout 后标签未释放 | 等 1~2 秒重试；`install_launchd.sh` 已内置 3 次重试 |

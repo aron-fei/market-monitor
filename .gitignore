@@ -13,6 +13,7 @@ config/broker_config.json
 
 # ---- 仓库内虚拟环境（PEP 668 受管 Python 时 bootstrap 自动创建）----
 .venv/
+.venv.bak.*/
 
 # ---- 密钥 / 隐私 / 用户资产数据（绝不入库）----
 data/access_key.json

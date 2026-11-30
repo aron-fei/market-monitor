@@ -24,9 +24,9 @@ import sys
 import unittest
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
-MONITOR = "/Users/williamli/Work/market-monitor"
-REPORTS = "/Users/williamli/Work/reports"
-PY = "/opt/homebrew/anaconda3/bin/python3"
+MONITOR = os.path.dirname(os.path.dirname(SCRIPTS))        # <仓库根>
+REPORTS = os.path.join(MONITOR, "reports")                 # 与 config.REPORTS_DIR 同口径
+PY = os.environ.get("MARKET_PY") or sys.executable
 
 sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, MONITOR)
@@ -134,9 +134,25 @@ class TestGateFallbackScript(unittest.TestCase):
         self.assertIn("run_gate1535.sh", src, "run_slot.sh 必须挂载闸门生成")
         self.assertIn('STAGE" = "盘后复盘', src, "必须挂在盘后复盘时段")
 
-    def test_plist_registered(self):
+    def test_plist_defined_in_schedule(self):
+        """闸门任务必须定义在 schedule.tsv（唯一事实源）。
+
+        2026-11-30 修：原断言「~/Library/LaunchAgents 里已有 plist」是**机器状态**断言，
+        换个用户/换台机器/没装 launchd 就必假 —— 别人 clone 下来跑测试直接红，
+        与项目要验的逻辑（闸门有兜底）无关。
+        现在分两层：定义必须存在（任何机器都成立）；已装的机器再顺手校验 plist 格式。
+        """
+        tsv = os.path.join(MONITOR, "deploy", "launchd", "schedule.tsv")
+        self.assertTrue(os.path.isfile(tsv), "schedule.tsv 必须存在")
+        rows = [ln.split("\t") for ln in open(tsv, encoding="utf-8")
+                if ln.strip() and not ln.startswith("#")]
+        hit = [r for r in rows if r and r[0] == "com.marketadvisor.gate1535"]
+        self.assertTrue(hit, "gate1535 必须定义在 schedule.tsv")
+        self.assertEqual(hit[0][2], "15:35", "闸门必须在 15:35 触发")
+
         p = os.path.expanduser("~/Library/LaunchAgents/com.marketadvisor.gate1535.plist")
-        self.assertTrue(os.path.isfile(p), "gate1535 plist 必须已写入 LaunchAgents")
+        if not os.path.isfile(p):
+            self.skipTest("本机未安装 launchd（plist 不存在），仅校验定义")
         r = subprocess.run(["plutil", "-lint", p], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, "plist 格式非法: %s" % r.stdout)
 

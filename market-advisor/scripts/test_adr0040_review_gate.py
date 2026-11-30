@@ -41,7 +41,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, "/Users/williamli/Work/market-monitor")   # review_gate 在监控台仓库
+sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))   # 仓库根（此文件在 <仓库>/market-advisor/scripts/）
 import market_scheduler as ms  # noqa: E402
 
 FAILS = []

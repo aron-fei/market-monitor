@@ -212,7 +212,7 @@ class Advisor:
                         "name": it.get("name") or it.get("code"),
                         "price": it.get("entry_price"),
                         "pct": it.get("pct"),
-                        "lianban": it.get("lianban", 1),
+                        "lianban": it.get("lianban"),
                         "score": it.get("score"),
                         "action": it.get("action", ""),
                         "stop": it.get("stop", ""),

@@ -3984,8 +3984,11 @@ function flashBanner() {
 }
 function advRow(r, kind) {
   const sc = r.score >= 60 ? 'up' : (r.score >= 45 ? '' : 'flat');
+  // 昨板：历史播报快照可能没有该字段（老快照/数据缺失）→ 显示 "--"，绝不假装 1板
+  const lbN = Number(r.lianban);
+  const lbTxt = (r.lianban == null || !isFinite(lbN) || lbN <= 0) ? '--' : lbN + '板';
   const mid = kind === 'strong'
-    ? `<td>${r.lianban}板</td>`
+    ? `<td>${lbTxt}</td>`
     : `<td style="font-family:inherit;color:#656d76;font-size:11px">${r.sector}<br>${sgn(r.sector_pct)}%</td>`;
   return `<tr class="buy">
     <td><span class="nm">${r.name}</span><span class="cd">${r.code}</span></td>

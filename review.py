@@ -76,6 +76,12 @@ def record(strategy, rows):
                 "name": r.get("name", ""),
                 "entry_price": r.get("price"),
                 "pct": r.get("pct"),
+                # 【2026-12-01 修】连板高度必须落盘：此前白名单漏了 lianban，
+                # 回读时 it.get("lianban", 1) 把 3板/4板 一律显示成「1板」。
+                "lianban": r.get("lianban"),
+                "gap": r.get("gap"),
+                "industry": r.get("industry"),
+                "vol_ratio": r.get("vol_ratio"),
                 "score": r.get("score"),
                 "action": r.get("action", ""),
                 "stop": r.get("stop", ""),

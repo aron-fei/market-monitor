@@ -4162,7 +4162,7 @@ let _reports = [];          // 全部报告列表
 let _reportDate = "";       // 当前选中日期
 let _reportWindow = "";     // 当前选中时段
 let _reportSeen = {};       // 已读标记（文件名 → 1），用于未读检测
-const RPT_NAME = { '0925':'🌅 早盘·强者恒强','1140':'☀️ 午盘·研判','1340':'🌤 午后·补涨','1440':'🌆 尾盘·确认台' };
+const RPT_NAME = { '0925':'🌅 早盘·强者恒强','1040':'✂️ 持仓处理·卖出','1140':'☀️ 午盘·研判','1340':'🌤 午后·补涨','1440':'🌆 尾盘·确认台' };
 
 // 【2026-10-19】拉取今日各时段「报告就绪 / 是否真派单」状态。
 // 关键诚实化：报告【九】章节的 Top3 是**操作池排序候选**，不等于派单。
@@ -4190,7 +4190,7 @@ function loadReports() {
     _reports = Array.isArray(list) ? list : [];
     if (!_reports.length) {
       $('report-tabs').innerHTML = '';
-      $('report-body').innerHTML = '<div class="empty-tip">📭 暂无时段报告（market-advisor 每日 09:25/11:40/13:40/14:40 自动生成后这里会出现）</div>';
+      $('report-body').innerHTML = '<div class="empty-tip">📭 暂无时段报告（market-advisor 每日 09:25/10:40/11:40/13:40/14:40 自动生成后这里会出现）</div>';
       return;
     }
     // 日期分组（取最近 3 个交易日）
@@ -4255,14 +4255,14 @@ function renderReportPanel() {
     return;
   }
   // 时段顺序
-  const order = { "0925": 0, "1140": 1, "1340": 2, "1440": 3 };
+  const order = { "0925": 0, "1040": 1, "1140": 2, "1340": 3, "1440": 4 };
   day.sort((a, b) => (order[a.window] ?? 9) - (order[b.window] ?? 9));
   _reportWindow = day[0].window;
   // 生成/未生成状态卡片
   $('report-body').innerHTML = `
     <div id="rpt-status-note"></div>
-    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:12px">
-      ${['0925','1140','1340','1440'].map(w => {
+    <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-bottom:12px">
+      ${['0925','1040','1140','1340','1440'].map(w => {
         const r = day.find(x => x.window === w);
         const name = RPT_NAME[w];
         const status = r

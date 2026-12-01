@@ -66,7 +66,7 @@ fi
 say ""
 say "-- 3. 今日产出（$TODAY）"
 D_COMPACT="$(date +%Y%m%d)"
-for pat in "pro_report_${D_COMPACT}_*.html" "recap_${TODAY}.md" "battle_plan_latest.json"; do
+for pat in "pro_report_${D_COMPACT}_*.html"; do
   # 注意：zsh 不对变量做通配展开，必须用 ${~pat}
   n=$(ls -1 "$REPORTS"/${~pat} 2>/dev/null | wc -l | tr -d ' ')
   if [ "$n" -gt 0 ]; then
@@ -76,6 +76,28 @@ for pat in "pro_report_${D_COMPACT}_*.html" "recap_${TODAY}.md" "battle_plan_lat
     alarm "缺 $pat"
   fi
 done
+
+# recap（15:30 盘后复盘）与 battle_plan（15:35 闸门）按时间点产出。
+# 2026-12-01 修：之前不分时段一律要求，结果每天 09:10 巡检必报两条「缺」，
+# 09:10 的巡检任务因此恒为 exit 3 —— 误报会让人彻底忽略真正的异常。
+NOW_HM="$(date +%H%M)"
+IS_WEEKEND=0
+case "$(date +%u)" in 6|7) IS_WEEKEND=1 ;; esac
+if [ "$IS_WEEKEND" = "1" ]; then
+  say "  · 周末不要求 recap / battle_plan（非交易日不产出）"
+elif [ "$NOW_HM" -lt 1540 ]; then
+  say "  · recap（15:30）/ battle_plan（15:35）未到点，暂不检查"
+else
+  for pat in "recap_${TODAY}.md" "battle_plan_latest.json"; do
+    n=$(ls -1 "$REPORTS"/${~pat} 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$n" -gt 0 ]; then
+      latest=$(ls -t "$REPORTS"/${~pat} 2>/dev/null | head -1)
+      say "  ✓ $pat  ${n} 个   最新: ${latest##*/}"
+    else
+      alarm "缺 $pat（15:40 之后仍无 → 盘后复盘或闸门没跑成）"
+    fi
+  done
+fi
 
 # ---- 4. 闸门 ------------------------------------------------------------
 say ""
@@ -98,8 +120,14 @@ info("  zt=%s dt=%s ratio=%s zb=%s  max_board=%s" % (
 info("  仓位上限: 总仓 %s%% / 单票 %s%% / 最多 %s 只" % (
     g.get("position_cap_pct"), g.get("single_pos_cap_pct"), g.get("max_picks")))
 today = datetime.date.today().strftime("%Y-%m-%d")
-if eff != today:
-    print("  [!] 约束交易日不是今天 → 今日闸门可能缺失，跑 run_gate1535.sh 补")
+# 闸门语义：15:35 跑完后，写的是「下一个交易日」的约束。
+# 所以 eff > today 是正常的（已经滚到明天了），只有 eff < today 才是真过期。
+if eff == "?":
+    print("  [!] 闸门里没有 asof 字段 → 文件不完整，跑 run_gate1535.sh --force 重建")
+elif eff < today:
+    print("  [!] 约束交易日 %s 早于今天 → 今日闸门缺失，跑 run_gate1535.sh 补" % eff)
+elif eff > today:
+    info("  · 约束交易日已滚到下一交易日（%s），正常" % eff)
 # 注意：0 是合法值（跌停 0 家 = 强势），只有在「字段缺失」时才算异常
 if zt is None or dt is None:
     print("  [!] 涨跌停字段缺失（None）→ 疑似快照不完整，需 --force 重建")

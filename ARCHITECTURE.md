@@ -30,7 +30,9 @@
 └── .archive/                     # 历史备份坟场（本地保留，git 不跟踪）
 
 仓库外仅剩 2 个挂点（都是「入口」不是「资产」）：
-  ~/Work/reports                    → 软链指向仓库 reports/（老链接兼容，可删）
+  ~/Work/reports                    → 软链指向仓库 reports/（老链接兼容；
+                                     2026-12-04 起全仓已无代码引用，删前请跑
+                                     grep -rn 'BASE.parent / "reports"' --include=*.py . 确认）
   ~/Library/LaunchAgents/com.market* → 9 个 plist（由 schedule.tsv 生成，可随时重建）
 ```
 
@@ -81,7 +83,7 @@ import + Flask 模板解析路径，收益却只是「目录好看」。定位�
 | **一次性运维** | apply_manual_sell.py / fix_rj_position_20261021.py / migrate_suggestion_state.py | 历史手工修账（留档，勿日常运行） |
 
 `market-advisor/scripts/` 内：market_scheduler.py（★ 350KB 主调度器，选股/派单/
-派单/账本/逃生阀全在这）、strategy_router.py 同名副本（调度链专用）、run_slot.sh /
+派单/账本/逃生阀全在这）、run_slot.sh /
 run_gate1535.sh / run_confirm1500.sh（launchd 包装器）、build_mechanical_recap.py
 （零 AI 机械复盘）、test_adr*.py（调度链回归测试）、holdings_review.py /
 intelligence_crawler.py / confirm_gui.py / popup_gui.py 等
@@ -141,8 +143,11 @@ intelligence_crawler.py / confirm_gui.py / popup_gui.py 等
 2. **0 值语义 = 禁止开仓**，判定必须 `is None`，不能 if truthiness（10-21 炸板率、
    11-27 逃生阀两起同型事故）。
 3. **报告仓位 = 派单仓位**（ADR-0049），必须走 _gate_position_text，不得直写分档建议。
-4. 改调度链代码直接改仓库 `market-advisor/scripts/`；~~双副本手动同步~~ 已于 2026-11-27 消灭，
-   ~~workbuddy 软链~~ 已于 2026-11-30 删除。
+4. 改调度链代码直接改仓库 `market-advisor/scripts/`；~~workbuddy 软链~~ 已于 2026-11-30 删除。
+   **strategy_router 已于 2026-12-04 收敛为仓库根单份**（`market-advisor/scripts/` 下的副本已删除）：
+   任何入口 `import strategy_router` 都解析到 `<仓库根>/strategy_router.py`，靠
+   `market_scheduler.py` 注入 `_REPO_DIR` 到 `sys.path` 保证。**不要再造副本** ——
+   2026-12-04 审查实测双副本已漂移（根副本缺 ADR-0052「盘后作战」源，工作台口径与真实派单不一致）。
 5. REPORTS_DIR 默认 = 仓库根/reports；如需外置，用环境变量覆盖，不要改代码写死。
 6. **密钥只在 `config/secrets.env`**（chmod 600 + gitignore）。源码里不得出现 token，
    也不得依赖 `~/.zshrc` 的环境变量。

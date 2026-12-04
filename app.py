@@ -2136,6 +2136,12 @@ def api_health():
     except Exception as e:
         out["suppressed_exceptions"] = {"error": f"{type(e).__name__}: {e}"}
     try:
+        # 已知降级单独列出（如当日确认单缺失 → 卖出建议漏执行检测本期不完整）。
+        # 混在 suppressed_exceptions 计数里只能看到数字，看不出是哪项能力失效了。
+        out["degraded"] = log_util.degraded_state()
+    except Exception as e:
+        out["degraded"] = {"error": f"{type(e).__name__}: {e}"}
+    try:
         import review_gate
         out["gate"] = review_gate.health() if hasattr(review_gate, "health") else "n/a"
     except Exception as e:

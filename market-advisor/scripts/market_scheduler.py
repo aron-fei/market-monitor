@@ -21,6 +21,12 @@ warnings.filterwarnings('ignore')
 # 本文件在 <仓库>/market-advisor/scripts/，上溯三层即仓库根
 _REPO_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MARKET_MONITOR_DIR = os.environ.get("MARKET_MONITOR_DIR", _REPO_DIR)
+# 2026-12-04 单份收敛：strategy_router 只保留仓库根一份。
+# 任何入口（工作台 / 调度链 / 测试）import 都必须命中同一实现 —— 否则根副本与
+# 调度链副本会再次漂移（2026-12-04 审查实测已漂移：根副本缺 ADR-0052「盘后作战」源，
+# 导致工作台展示的「放行来源」比真实派单少一路）。
+if _REPO_DIR not in sys.path:
+    sys.path.insert(0, _REPO_DIR)
 # 2026-11-27 重构：报表目录并入仓库根 reports/（单根架构）；
 # 旧机器 ~/Work/reports 为软链兼容入口，新机克隆即同结构
 REPORTS_DIR = os.environ.get(

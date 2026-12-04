@@ -1,5 +1,10 @@
 # market-monitor 项目级忽略规则（2026-11-05 体检 P0-2）
-# 注意：*.bak* / *.orig / *.rej 由全局 ~/.gitignore_global 统一忽略，此处不重复。
+# 2026-12-04：*.bak* / *.orig / *.rej 改由本仓自身忽略 ——
+# 依赖全局 ~/.gitignore_global 会在新机 clone 时失效（bootstrap.sh 不创建该文件），
+# 届时根目录的 *.bak_20261201_* 手工备份会进版本库。
+*.bak*
+*.orig
+*.rej
 
 # ---- 本机配置与密钥（每台机器各一份，绝不入库）----
 # config/*.env.example 是模板，必须入库；下面两行是实盘配置

@@ -16,6 +16,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+# 调度链模块（market_scheduler）只存在于 market-advisor/scripts/，需要它在 sys.path 上
+# —— 它与 strategy_router 是两回事：strategy_router 已收敛为仓库根单份，
+# 下面的断言会锁死「测的和跑的必须是同一份」，双副本再长出来就会当场报错。
+sys.path.insert(0, str(ROOT / "market-advisor" / "scripts"))
 
 import strategy_router as sr
 

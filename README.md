@@ -300,7 +300,8 @@ scripts/install_launchd.sh                   # 重建 11 个任务
 ## 10. 验证
 
 ```bash
-PY=~/.py-detect   # 实际用 config/local.env 里的 MARKET_PY
+PY=$(grep '^MARKET_PY=' config/local.env | cut -d= -f2)   # 解释器以 config/local.env 为准
+# （旧写法 ~/.py-detect 在仓库里并不存在，新机器照抄会拿到空变量）
 
 $PY -m pytest -q tests                       # 90 项回归
 market-advisor/scripts/run_slot.sh --selftest

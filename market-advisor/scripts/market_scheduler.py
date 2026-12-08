@@ -274,9 +274,311 @@ def _extract_plates(item):
             out.append(str(p.get("plate_id")))
     return out or ["其他"]
 
+# ==================== 选股宝快照兜底（2026-12-04 新增） ====================
+# 背景：选股宝 flash-api 自 2026-12-03 起对任何请求都返回「HTTP 200 + 空 body」，
+#       原实现用 `except: return {}` 静默降级 → 温度 0 / 上涨 0 家 / 涨停 0 家 /
+#       涨停池空，报告里【四、底部突围】等段落只能写「无明显…」，看起来像"市场没票"。
+# 处置：主源判空时切 akshare 重建同一份字段（东财涨停池 + 炸板池 + 昨日涨停表现 +
+#       乐咕市场活跃度），并打 _degraded 标记让报告显式标注数据源降级；
+#       60 秒缓存，避免盘中高频调度把东财接口打爆。
+_XGB_FB_CACHE = {"ts": 0.0, "data": None}
+_XGB_FB_TTL = 60.0
+
+
+def _num(v, d=0.0):
+    """安全转 float：None / NaN / 空串 一律回落默认值（pandas 的 NaN 是 truthy，不能靠 or）。"""
+    try:
+        f = float(v)
+        return d if f != f else f
+    except Exception:
+        return d
+
+
+def _ak_sym(code6):
+    """6 位代码 → 与选股宝一致的带后缀符号（600xxx → 600000.SS，000/300 → .SZ）。"""
+    c = str(code6).strip().split('.')[0].zfill(6)
+    if c.startswith(("60", "68", "90")):
+        return c + ".SS"
+    if c.startswith(("00", "30", "20")):
+        return c + ".SZ"
+    return c + ".BJ"
+
+
+def _ak_ts_to_epoch(t):
+    """东财封板时间 '093000' → 今日该时刻的 epoch 秒（下游用 datetime.fromtimestamp 格式化、按时间排序）。
+
+    注意不能返回「距 09:30 的秒数」——那会被渲染成 08:07:52 这种鬼时间。
+    """
+    try:
+        s = str(int(float(t))).zfill(6)
+        return datetime.now().replace(hour=int(s[:2]), minute=int(s[2:4]),
+                                      second=int(s[4:6]), microsecond=0).timestamp()
+    except Exception:
+        return None
+
+
+def _em_breadth():
+    """东财 push2 涨跌家数（单请求，约 0.2s）：返回 (上涨, 下跌)，失败 (0, 0)。
+
+    两台机实测都通（旧机办公网 / 新机热点网），而乐咕 legulegu 在旧机不可达，
+    所以兜底把东财放在第一顺位。
+    """
+    hosts = ["push2.eastmoney.com", "push2delay.eastmoney.com"]
+    for i in range(2):
+        for host in hosts:
+            url = (f"https://{host}/api/qt/ulist.np/get?fltt=2"
+                   "&secids=1.000001,0.399001&fields=f12,f104,f105")
+            try:
+                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+                items = (r.json().get("data") or {}).get("diff") or []
+                up = sum(int(_num(x.get("f104"))) for x in items)
+                dn = sum(int(_num(x.get("f105"))) for x in items)
+                if up or dn:
+                    return up, dn
+            except Exception as e:
+                print(f"[WARN] 静默异常已显式化 @em_breadth({host} 第{i + 1}次): {type(e).__name__}: {e}")
+        if i == 0:
+            time.sleep(0.5)
+    return 0, 0
+
+
+def _legu_breadth():
+    """乐咕市场活跃度（备用源）：返回 (上涨, 下跌, 涨停, 跌停)。"""
+    try:
+        act = ak.stock_market_activity_legu()
+        kv = dict(zip(act["item"].astype(str), act["value"]))
+        return (int(_num(kv.get("上涨"))), int(_num(kv.get("下跌"))),
+                int(_num(kv.get("涨停"))), int(_num(kv.get("跌停"))))
+    except Exception as e:
+        print(f"[WARN] 静默异常已显式化 @ak_breadth: {type(e).__name__}: {e}")
+        return 0, 0, 0, 0
+
+
+def _xgb_from_akshare():
+    """用 akshare 重建 fetch_xuangutong_data() 的字段结构。全部失败时返回 None。"""
+    today = datetime.now().strftime("%Y%m%d")
+    rise, fall = _em_breadth()
+    lg_zt = lg_dt = 0
+    if not rise and not fall:
+        rise, fall, lg_zt, lg_dt = _legu_breadth()
+    limit_up, limit_down = lg_zt, lg_dt
+
+    pool = []
+    try:
+        df = robust_call(ak.stock_zt_pool_em, date=today)
+        for _, r in df.iterrows():
+            mv = _num(r.get("流通市值"))
+            amt = _num(r.get("成交额"))
+            lock_amt = _num(r.get("封板资金"))
+            pool.append({
+                "symbol": _ak_sym(r.get("代码")),
+                "stock_chi_name": r.get("名称"),
+                "limit_up_days": int(_num(r.get("连板数"), 1)) or 1,
+                # 选股宝口径：change_percent 是小数（0.1002 = +10.02%），东财给的是百分数，必须 /100
+                "change_percent": _num(r.get("涨跌幅")) / 100.0,
+                "turnover_ratio": _num(r.get("换手率")) / 100.0,   # 选股宝口径是小数
+                "non_restricted_capital": mv,
+                "buy_lock_volume_ratio": (lock_amt / amt) if amt else None,
+                "first_limit_up": _ak_ts_to_epoch(r.get("首次封板时间")),
+                "amount": amt,
+                "surge_reason": {"related_plates": [{"plate_name": r.get("所属行业") or "其他"}]},
+            })
+    except Exception as e:
+        print(f"[WARN] 静默异常已显式化 @ak_ztpool: {type(e).__name__}: {e}")
+
+    # 涨停家数优先用真实涨停池长度（含 ST）；跌停家数用东财跌停股池
+    limit_up = limit_up or len(pool)
+    if not limit_down:
+        try:
+            limit_down = len(robust_call(ak.stock_zt_pool_dtgc_em, date=today))
+        except Exception as e:
+            print(f"[WARN] 静默异常已显式化 @ak_dtpool: {type(e).__name__}: {e}")
+
+    broken_count, broken_ratio = None, 0.0
+    try:
+        zb = robust_call(ak.stock_zt_pool_zbgc_em, date=today)
+        broken_count = int(len(zb))
+        denom = broken_count + max(limit_up, len(pool))
+        broken_ratio = (broken_count / denom * 100.0) if denom else 0.0
+    except Exception as e:
+        print(f"[WARN] 静默异常已显式化 @ak_zbgc: {type(e).__name__}: {e}")
+
+    premium = 0.0
+    try:
+        pv = robust_call(ak.stock_zt_pool_previous_em, date=today)
+        if len(pv):
+            premium = _num(pd.to_numeric(pv["涨跌幅"], errors="coerce").mean())
+    except Exception as e:
+        print(f"[WARN] 静默异常已显式化 @ak_prev: {type(e).__name__}: {e}")
+
+    if not rise and not fall and not pool:
+        return None
+
+    return {
+        "temperature": round(rise / (rise + fall) * 100.0, 1) if (rise + fall) else 0.0,
+        "rise_count": rise,
+        "fall_count": fall,
+        # 【2026-12-04】涨跌家数三个源全挂时，温度不是「真实的 0%」，而是「不可用」。
+        # 打标记让报告写 n/a、让风险闸门不拿 0 去判弱市 —— 否则一次网络抖动就会
+        # 输出「温度 0.0%」并触发不开新仓，比不报更坏。
+        "_breadth_missing": not (rise or fall),
+        "limit_up": limit_up or len(pool),
+        "limit_down": limit_down,
+        "premium": round(premium, 2),
+        "broken_ratio": round(broken_ratio, 1),
+        "broken_count": broken_count,
+        "hot_sectors_raw": [],
+        "limit_up_pool": pool,
+        "super_stock_pool": [],
+        "_degraded": True,
+        "_degraded_reason": "选股宝 flash-api 返回空 body，已切 akshare 兜底"
+                            "（温度=上涨占比，premium=昨日涨停今日均涨幅，行业=东财行业）",
+    }
+
+
+def _xgb_probe_alive():
+    """选股宝主源探活：一次请求看 body 是否非空（挂掉时是 HTTP 200 + 空 body）。"""
+    try:
+        r = requests.get("https://flash-api.xuangubao.com.cn/api/market_indicator/line"
+                         "?fields=market_temperature",
+                         headers={"User-Agent": "Mozilla/5.0"}, timeout=4)
+        body = (r.text or "").strip()
+        return bool(body) and body not in ("null", "{}")
+    except Exception as e:
+        print(f"[WARN] 静默异常已显式化 @xgb_probe: {type(e).__name__}: {e}")
+        return False
+
+
+def _xgb_empty(reason):
+    """双源皆挂时的空快照（结构完整，带降级标记，避免下游 KeyError）。"""
+    return {
+        "temperature": 0, "rise_count": 0, "fall_count": 0,
+        "limit_up": 0, "limit_down": 0, "premium": 0.0,
+        "broken_ratio": 0.0, "broken_count": None,
+        "hot_sectors_raw": [], "limit_up_pool": [], "super_stock_pool": [],
+        "_degraded": True, "_degraded_reason": reason,
+    }
+
+
+# ==================== 【2026-12-08】模块六数据源：东财全市场涨速榜 ====================
+# 背景：选股宝 flash-api 的 plate/incdec 自 2026-12-03 起返回「HTTP 200 + 空 body」，
+#       akshare 兜底里 hot_sectors_raw 只能填 []，于是【六、资金异动分钟级拉升先锋】
+#       每天恒定输出「暂无明显资金异速拉升迹象」——不是当天没有异动，是这一段永久断源。
+# 口径：东财 push2 ulist.np/get 的 f22=分钟涨速(%)、f100=所属行业、f3=当日涨幅(%)。
+#       clist 榜单接口在本机被远端断连（见 app.py 同名备注），所以用 300 只/批的 ulist
+#       扫全 A（5582 只 ≈ 4.4 秒，60 秒缓存）。
+#       板块整体涨速 = 成分股涨速均值（含下跌票，避免只挑涨的虚高）；
+#       异动先锋 = 板块内涨速前 2 只；板块至少 2 只个股涨速过门槛才算「板块异动」。
+_PULLUP_CACHE = {"ts": 0.0, "data": None}
+_PULLUP_TTL = 60.0
+_PULLUP_MIN_SPEED = 0.5      # 个股分钟涨速门槛(%)：低于此不算「资金异动拉升」
+_PULLUP_BATCH = 300
+
+
+def _em_secid(code6):
+    """6 位代码 → 东财 secid（沪/科创/北交所 1.xxxxxx，深市 0.xxxxxx）。"""
+    c = str(code6).strip().zfill(6)
+    return ("1." if c.startswith(("6", "9")) else "0.") + c
+
+
+def _load_a_codes():
+    """全 A 代码表（工作台缓存 data/a_codes.json）；缺失返回 []，由调用方回落空结果。"""
+    path = os.path.join(MARKET_MONITOR_DIR, "data", "a_codes.json")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            codes = (json.load(f) or {}).get("codes") or []
+        return [str(c) for c in codes if re.match(r"^\d{6}$", str(c))]
+    except Exception as e:
+        print(f"[WARN] 静默异常已显式化 @_load_a_codes: {type(e).__name__}: {e}")
+        return []
+
+
+def fetch_pullup_radar(top_sectors=5, top_stocks=2):
+    """模块六数据源：全市场分钟涨速榜 → 按所属行业聚合。
+
+    返回 [{plate, speed, stocks:[{name, symbol, speed, pct}]}]，按板块整体涨速降序；
+    取数失败返回 []（报告回落「暂无明显资金异速拉升迹象」），绝不抛异常阻断主流程。
+    """
+    now = time.time()
+    if _PULLUP_CACHE["data"] is not None and now - _PULLUP_CACHE["ts"] < _PULLUP_TTL:
+        return _PULLUP_CACHE["data"]
+    codes = _load_a_codes()
+    if not codes:
+        return []
+    rows = []
+    for i in range(0, len(codes), _PULLUP_BATCH):
+        secids = ",".join(_em_secid(c) for c in codes[i:i + _PULLUP_BATCH])
+        url = ("https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2"
+               "&fields=f12,f14,f3,f22,f100&secids=" + secids)
+        for attempt in range(2):
+            try:
+                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+                rows.extend((r.json().get("data") or {}).get("diff") or [])
+                break
+            except Exception as e:
+                if attempt:
+                    print(f"[WARN] 静默异常已显式化 @pullup_radar(批次{i // _PULLUP_BATCH}): "
+                          f"{type(e).__name__}: {e}")
+    if not rows:
+        return []
+
+    by_plate = {}
+    for x in rows:
+        plate = str(x.get("f100") or "").strip()
+        name = str(x.get("f14") or "").strip()
+        speed = x.get("f22")
+        if not plate or not name or not isinstance(speed, (int, float)):
+            continue
+        if "ST" in name.upper() or "退" in name:   # 与统一操作池口径一致：ST/退市不进异动榜
+            continue
+        by_plate.setdefault(plate, []).append({
+            "name": name, "symbol": str(x.get("f12") or ""),
+            "speed": float(speed), "pct": float(x.get("f3") or 0),
+        })
+
+    out = []
+    for plate, mem in by_plate.items():
+        hot = [m for m in mem if m["speed"] >= _PULLUP_MIN_SPEED]
+        if len(hot) < 2:
+            continue
+        avg = sum(m["speed"] for m in mem) / len(mem)
+        hot.sort(key=lambda m: m["speed"], reverse=True)
+        # 排序看「板块内异动只数 + 最强票涨速」，不用均值：均值被大市值躺平票稀释，
+        # 真实异动板块会被排在噪音板块后面。
+        out.append({"plate": plate, "speed": round(avg, 2), "n_hot": len(hot),
+                    "stocks": hot[:top_stocks]})
+    out.sort(key=lambda s: (s["n_hot"], s["stocks"][0]["speed"] if s["stocks"] else 0), reverse=True)
+    out = out[:top_sectors]
+    _PULLUP_CACHE.update({"ts": now, "data": out})
+    return out
+
+
+def _xgb_from_akshare_cached():
+    now = time.time()
+    if _XGB_FB_CACHE["data"] is not None and now - _XGB_FB_CACHE["ts"] < _XGB_FB_TTL:
+        return _XGB_FB_CACHE["data"]
+    data = _xgb_from_akshare()
+    if data:
+        _XGB_FB_CACHE["ts"] = now
+        _XGB_FB_CACHE["data"] = data
+    return data
+
+
 def fetch_xuangutong_data():
     base = "https://flash-api.xuangubao.com.cn/api/"
     headers = {"User-Agent": "Mozilla/5.0"}
+
+    # 【2026-12-04】快速探活：主源挂掉时，5 个 endpoint × 3 次重试 × 5s 会白等 15~25 秒，
+    # 09:25 外面还有 5 次重试循环（最多再 ×5）。探活失败直接走兜底，不再逐个撞墙。
+    if not _xgb_probe_alive():
+        print("[WARN] 静默异常已显式化 @fetch_xuangutong_data: 选股宝探活失败(HTTP200/空body) → 直接 akshare 兜底")
+        _fb = _xgb_from_akshare_cached()
+        if _fb:
+            print(f"[WARN] 已切 akshare 兜底：温度 {_fb['temperature']}% | 上涨 {_fb['rise_count']} 家 | "
+                  f"涨停 {_fb['limit_up']} 家 | 涨停池 {len(_fb['limit_up_pool'])} 只 | 炸板 {_fb['broken_count']}")
+            return _fb
+        print("[WARN] akshare 兜底同样失败 → 返回空快照并标注「数据源异常」，不再静默写成 0")
+        return _xgb_empty("选股宝与 akshare 均未取到行情（全市场快照为空）")
     
     def get_latest_line(endpoint):
         try:
@@ -309,7 +611,7 @@ def fetch_xuangutong_data():
     except:
         super_stock_pool = []
         
-    return {
+    xgb = {
         "temperature": temp,
         "rise_count": counts.get('rise_count', 0),
         "fall_count": counts.get('fall_count', 0),
@@ -325,6 +627,22 @@ def fetch_xuangutong_data():
         "limit_up_pool": limit_up_pool,
         "super_stock_pool": super_stock_pool
     }
+
+    # 【2026-12-04】主源判空 → 切 akshare 兜底 + 打降级标记。
+    # 判空口径：涨停池空 且 涨跌家数全 0 且 涨停数 0 且 温度 0（选股宝挂掉时的完整特征）。
+    # 注意：不能只判温度==0，12-02 之前的正常早盘温度也可能接近 0，但涨停池不会空。
+    if (not limit_up_pool) and (not xgb['rise_count']) and (not xgb['limit_up']) and (not xgb['temperature']):
+        print("[WARN] 静默异常已显式化 @fetch_xuangutong_data: 选股宝快照为空(HTTP200/空body) → 尝试 akshare 兜底")
+        _fb = _xgb_from_akshare_cached()
+        if _fb:
+            xgb.update(_fb)
+            print(f"[WARN] 已切 akshare 兜底：温度 {xgb['temperature']}% | 上涨 {xgb['rise_count']} 家 | "
+                  f"涨停 {xgb['limit_up']} 家 | 涨停池 {len(xgb['limit_up_pool'])} 只 | 炸板 {xgb['broken_count']}")
+        else:
+            xgb["_degraded"] = True
+            xgb["_degraded_reason"] = "选股宝与 akshare 均未取到行情（全市场快照为空）"
+            print("[WARN] akshare 兜底同样失败 → 报告将显式标注「数据源异常」，不再把失败静默写成 0")
+    return xgb
 
 def get_concept_pct(concept_names):
     """获取指定板块当前的涨跌幅"""
@@ -3602,7 +3920,7 @@ LATE_MAX_PICKS   = 2       # 尾盘/午后布局最多标的数（2026-09-22 由
 # 铁律：该通道为纯增量、可一键关闭；扫描失败/超时一律返回 []，绝不阻断主流程。
 BOTTOM_SURGE_ENABLED = True
 BOTTOM_SURGE_PY      = os.environ.get("MA_BOTTOM_SURGE_PY", os.path.join(MARKET_MONITOR_DIR, "bottom_surge.py"))
-BOTTOM_SURGE_PYTHON  = "/opt/homebrew/anaconda3/bin/python3"
+BOTTOM_SURGE_PYTHON  = os.environ.get("MARKET_PY") or sys.executable
 BOTTOM_SURGE_TOP     = 10          # 取雷达前 N 只并入统一操作池
 BOTTOM_SURGE_TIMEOUT = 60          # 秒；实测整轮(全A快照+150只日K)约 5~6s
 BOTTOM_SURGE_SOURCE  = "底部放量"
@@ -5594,7 +5912,7 @@ def generate_report(stage):
     risk_gate_triggered = (
         stage in ["10:40", "11:40", "13:40", "14:40", "盘后复盘"]
         and (
-            xgb.get('temperature', 50) < 35
+            (not xgb.get('_breadth_missing') and xgb.get('temperature', 50) < 35)
             or cy_pct <= -2.5
             or (sh_pct <= -1.5 and sz_pct <= -2.0)
             or (xgb.get('broken_ratio', 0) >= 35 and xgb.get('limit_down', 0) >= 10)
@@ -5654,7 +5972,8 @@ def generate_report(stage):
         review_focus_rows=_rv_rows, self_rows=_self_rows, theme_arb_rows=_ta_rows,
         battle_plan_rows=_bp_rows)
     _op_pool = build_operation_pool(_contribs, load_operation_pool(), today_str)
-    _mt0 = xgb.get('temperature', 50) if isinstance(xgb, dict) else 50
+    # 涨跌家数不可用时按中性 50 处理（不拿 0 当"冰点"参与打分）
+    _mt0 = 50 if (not isinstance(xgb, dict) or xgb.get('_breadth_missing')) else xgb.get('temperature', 50)
     # 【2026-10-21】传入集合竞价参考（13:40/14:40 买入侧打分加权用；无参考则 0，排序不变）
     _auction_map = {}
     if _auction_ref is not None:
@@ -5980,8 +6299,17 @@ def generate_report(stage):
     except Exception as _e:
         lines.append(f"  • 国家队资金: 读取失败（{type(_e).__name__}: {_e}）")
         print(f"[WARN] 静默异常已显式化 @report_gjd: {_e}")
-    lines.append(f"  • 市场做多真实温度: {xgb['temperature']:.1f}%")
-    lines.append(f"  • 真实赚钱效应: 上涨 {xgb['rise_count']} 家 | 下跌 {xgb['fall_count']} 家")
+    # 【2026-12-04】数据源降级必须写在报告里，不能只留在日志：
+    # 否则用户看到「温度 0 / 涨停 0 家」会误判成"市场就是这样"，而不是"取数失败了"
+    if xgb.get('_degraded'):
+        lines.append(f"  • ⚠ 数据源: {xgb.get('_degraded_reason', '行情源降级')}")
+    if xgb.get('_breadth_missing'):
+        # 涨跌家数源全挂：不把「不可用」写成 0.0%，否则报告看起来像"市场冰点"
+        lines.append("  • 市场做多真实温度: n/a（涨跌家数源未取到，温度不可用）")
+        lines.append("  • 真实赚钱效应: n/a（涨跌家数源未取到）")
+    else:
+        lines.append(f"  • 市场做多真实温度: {xgb['temperature']:.1f}%")
+        lines.append(f"  • 真实赚钱效应: 上涨 {xgb['rise_count']} 家 | 下跌 {xgb['fall_count']} 家")
     lines.append("")
 
     # 4. 游资情绪阵眼
@@ -6007,7 +6335,11 @@ def generate_report(stage):
     lines.append("【四、 底部突围 - 资金巨量净流入首板新星 (成龙潜质监控)】")
     lines.append("  🔗 以上首板新星已汇入【九、统一操作池】，参与次日 1进2 晋级追踪与买入决策闭环。")
     if not first_board_candidates:
-        lines.append("  • 今日暂无明显底部放量突围的首板个股。")
+        if not pool and xgb.get('_degraded'):
+            # 空池 + 降级 = 取数失败，不是"今天没有首板"
+            lines.append(f"  • ⚠ 数据源异常，本段为空属取数失败而非无票（{xgb.get('_degraded_reason', '')}）")
+        else:
+            lines.append("  • 今日暂无明显底部放量突围的首板个股。")
     else:
         lines.append("  📢 监控到以下个股今日刚启动“首板突破”，且主力大额资金猛烈流入：")
         for idx, x in enumerate(first_board_candidates[:5]): # 取前 5 只资金流入最大首板
@@ -6059,8 +6391,9 @@ def generate_report(stage):
 
     # 8. 资金异动分钟级涨速监控
     lines.append("【六、 资金异动分钟级拉升先锋】")
-    if xgb['hot_sectors_raw']:
-        for i, sector in enumerate(xgb['hot_sectors_raw']):
+    _hot_sectors = xgb.get('hot_sectors_raw') or []
+    if _hot_sectors:
+        for i, sector in enumerate(_hot_sectors):
             stocks = []
             for s in sector.get('stocks', [])[:2]:
                 stock_name = s.get('name') or s.get('stock_chi_name') or s.get('symbol') or '未知'
@@ -6071,7 +6404,15 @@ def generate_report(stage):
             pioneer_text = ', '.join(stocks) if stocks else '暂无成分股明细'
             lines.append(f"  [{i+1}] {plate_name} (整体涨速: {pcp*100:+.2f}%) - 异动先锋: {pioneer_text}")
     else:
-        lines.append("  (暂无明显资金异速拉升迹象)")
+        # 【2026-12-08】选股宝板块异动接口已断源 → 换东财全市场分钟涨速榜（口径见 fetch_pullup_radar）
+        _pullup = fetch_pullup_radar()
+        if _pullup:
+            for i, s in enumerate(_pullup):
+                pioneer_text = ', '.join(f"{m['name']}({m['speed']:+.2f}%)" for m in s['stocks']) or '暂无成分股明细'
+                lines.append(f"  [{i+1}] {s['plate']} (整体涨速: {s['speed']:+.2f}%，异动 {s.get('n_hot', 0)} 只) - 异动先锋: {pioneer_text}")
+            lines.append("  （源：东财全市场分钟涨速榜，按所属行业聚合；涨速≥%.1f%% 计入异动）" % _PULLUP_MIN_SPEED)
+        else:
+            lines.append("  (暂无明显资金异速拉升迹象)")
     lines.append("")
 
     # 9. 候选跟踪与具体买入操作建议（仅尾盘时段生成；早盘/盘中报告不显示尾盘建议，避免无效占位）
@@ -6081,7 +6422,16 @@ def generate_report(stage):
             lines.append("  • 🧊 系统性风险闸门已触发：指数/市场温度/炸板跌停结构不支持开新仓。")
             lines.append("  • 今日候选只保留为观察池，不生成买入指令；优先处理持仓风险和等待次日确认。")
         elif not _buy_candidates:
-            lines.append("  • 当前时段无符合短线高做多概率筛选标准的个股，建议空仓或锁仓观望。")
+            # 【2026-12-08】候选被「派单距高」全部剔除时，原文案只写「无符合标准的个股」，
+            # 把「有票但被风控否掉」误报成「市场没票」——尾盘段看起来像没数据。
+            _dh_would = _dist_high_would or []
+            if _dh_would:
+                lines.append(f"  • 本时段原筛出 {len(_dh_would)} 只候选，全部被「派单距高」判据剔除（伪强势，尾盘不追高）：")
+                for w in _dh_would:
+                    lines.append(f"    - {w.get('name') or '未知'} ({w.get('symbol', '-')}): {w.get('reason', '')}")
+                lines.append("  • 结论：不是市场没有票，是候选现价已远离当日最高点、尾盘买入性价比差 → 今日尾盘不派单，建议空仓/锁仓观望。")
+            else:
+                lines.append("  • 当前时段无符合短线高做多概率筛选标准的个股，建议空仓或锁仓观望。")
         else:
             # 【2026-11-26 修 P0-报告闸门不同源】单股仓位建议也必须与闸门同源。
             # 旧实现用字符串包含判断（"70%" in advice_pos …），有两个问题：

@@ -37,6 +37,7 @@ import firstboard_setup  # 2026-11-23 ADR-0053：首板蓄势形态评分（涨�
 import genzhuang_scan  # 2026-11-23 ADR-0054：跟庄建仓公式全市场扫描（低位刚拐头）
 import resonance  # 2026-11-23 ADR-0055：交叉共振验证（双信号+回测+台账）
 import bottom_radar  # M8 底部放量雷达（ADR-0033，缓存+后台刷新，扫描整轮 5~6s）
+import board_watch   # 2026-12-01 排单打板监控：雷达扫封板首板 → 用户排单 → 盯封单抛压提醒撤单
 import position_watch  # M9 持仓实时跟踪（ADR-0034，交易时段逐帧评估持仓 → 分层操作建议+异动）
 import zt_board_stat  # 2026-11-06 开盘啦借鉴：板块强度榜 / 涨停晋级率 / 亏钱效应（纯现算）
 import gjd_etf  # 2026-11-06 GJD 宽基 ETF 资金面（国家队是否放量买入 → 推票闸门修正项）
@@ -49,6 +50,7 @@ import time
 import traceback
 
 app = Flask(__name__)
+_REPORT_LIVE_CACHE = None   # /api/report_live 的 30 秒缓存（实时报告，2026-12-08）
 # 防止浏览器/代理缓存模板（开发期频繁改动，老缓存会导致用户看不到新版）
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
 app.jinja_env.auto_reload = True
@@ -837,6 +839,77 @@ def api_dashboard():
     return jsonify(snap)
 
 
+@app.route("/api/report_live")
+def api_report_live():
+    """【2026-12-08】实时报告：把原「定时定点」报告的骨架搬进工作台，随时可看。
+
+    用户原话：报告很多内容工作台已经有了，而且定时生成天然滞后。这里直接用工作台同一份
+    东财全市场快照（em_snapshot）现算，30 秒缓存，不再等 09:25/10:40/13:40/14:40 四个时点。
+    覆盖：盘面宽度/涨停结构、行业资金榜、尾盘抢筹候选（次日涨停预期）。
+    时段报告的 txt/html 归档仍保留，用于事后复盘追溯。
+    """
+    import em_snapshot
+    global _REPORT_LIVE_CACHE
+    now = time.time()
+    if _REPORT_LIVE_CACHE and now - _REPORT_LIVE_CACHE["ts"] < 30:
+        return jsonify(_REPORT_LIVE_CACHE["payload"])
+    try:
+        snap = md.snapshot()
+        boards = em_snapshot.sector_board()
+        picks = em_snapshot.tail_alpha_picks()
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}"}), 500
+
+    b = snap.get("breadth") or {}
+    up, down, flat = b.get("up") or 0, b.get("down") or 0, b.get("flat") or 0
+    zt, zb, dt = snap.get("zt_count") or 0, snap.get("zb_count") or 0, snap.get("dt_count") or 0
+    zb_rate = (zb / (zt + zb) * 100) if (zt + zb) else 0.0
+
+    def yi(v):
+        return f"{v/1e8:+.2f}亿"
+
+    rows = "".join(
+        f"<tr><td>{i+1}</td><td class='nl-name'>{bd['plate']}</td>"
+        f"<td class='{'up' if bd['pct'] >= 0 else 'dn'}'>{bd['pct']:+.2f}%</td>"
+        f"<td class='{'up' if bd['netin'] >= 0 else 'dn'}'>{yi(bd['netin'])}</td>"
+        f"<td>{bd['zt']}</td><td class='dim'>{bd['up']}/{bd['n']}</td></tr>"
+        for i, bd in enumerate(boards[:8]))
+
+    cards = ""
+    for i, x in enumerate(picks):
+        cards += (
+            f"<div class='nl-pick'><div class='nl-pick-hd'><b>{x['name']}</b>"
+            f"<span class='dim'>{x['symbol']} · {x['plate']['plate']}</span></div>"
+            f"<div class='nl-pick-mid'><span class='up'>{x['pct']:+.2f}%</span>"
+            f"<span>主力净流入 <b class='{'up' if x['netin'] >= 0 else 'dn'}'>{yi(x['netin'])}</b>"
+            f"（占比 {x['netin_pct']:.1f}%）</span>"
+            f"<span>涨速 {x['speed']:+.2f}% · 换手 {x['turnover']:.1f}% · 成交 {x['amt']/1e8:.0f}亿</span>"
+            f"<span class='score'>抢筹分 {x['score']:.0f}</span></div>"
+            f"<div class='nl-pick-logic'>{em_snapshot.tail_thesis(x)}</div></div>")
+
+    html = f"""
+<div class="nl-wrap">
+  <div class="nl-hd">数据时点 <b>{snap.get('time','--')}</b> · 东财全市场实时口径 · 30 秒刷新
+    <span class="dim">（取代定时报告：不再等固定时点，盘中随时看）</span></div>
+  <div class="nl-cards">
+    <div class="nl-card"><span class="dim">涨跌家数</span><b>红 {up} / 绿 {down} / 平 {flat}</b></div>
+    <div class="nl-card"><span class="dim">涨停 / 炸板</span><b>{zt} 家 · 炸板率 {zb_rate:.0f}%</b></div>
+    <div class="nl-card"><span class="dim">跌停</span><b>{dt} 家</b></div>
+    <div class="nl-card"><span class="dim">最强板块</span><b>{boards[0]['plate'] if boards else '--'}</b></div>
+  </div>
+  <h4>行业资金榜（主力净流入 + 涨停家数）</h4>
+  <table class="nl-tbl"><thead><tr><th>#</th><th>板块</th><th>涨幅</th><th>主力净流入</th><th>涨停</th><th>上涨/成分</th></tr></thead>
+  <tbody>{rows}</tbody></table>
+  <h4>尾盘抢筹候选 · 次日涨停预期 <span class="dim">（实时，非 14:40 定点）</span></h4>
+  {cards or '<div class="dim" style="padding:8px">当前无满足条件的抢筹票（需：涨幅 2.5%~9.5% 未封板 + 主力净流入≥0.3亿且占比≥2% + 成交≥8亿 + 换手 3%~40% + 尾盘涨速≥0）</div>'}
+</div>"""
+    payload = {"ok": True, "time": snap.get("time"), "html": html,
+               "picks": [{"symbol": x["symbol"], "name": x["name"], "plate": x["plate"]["plate"],
+                          "pct": x["pct"], "score": x["score"]} for x in picks]}
+    _REPORT_LIVE_CACHE = {"ts": now, "payload": payload}
+    return jsonify(payload)
+
+
 @app.route("/api/gjd")
 def api_gjd():
     """GJD（国家队/汇金系）宽基 ETF 资金面：放量倍数 + 主动净买入 + 梯队。
@@ -1014,7 +1087,11 @@ def api_firstboard_setup():
         # 【2026-11-26 修 P0-口径】zt_pool 是展示截断版（[:60]），zt_pool_all 才是全量。
         # 用截断版会把晚封的首板（11-26 实测漏掉 5 只首板）整只漏出首板雷达。
         zt = snap.get("zt_pool_all") or snap.get("zt_pool") or []
-        first = []
+        # 【2026-12-07 口径透明化】炸板池单独取出，只做风险提示，绝不并入评分排序：
+        # 炸板 = 封不住 = 买盘不足的反向信号，混进「推荐做哪一只」会污染结论
+        #（当日实例：万科A 14:17 封上 3.16 后炸板，用户以为雷达漏抓）。
+        zb = snap.get("zb_pool_all") or snap.get("zb_pool") or []
+        first, relay = [], []
         for x in zt:
             st = str(x.get("stat", ""))
             lb = x.get("lianban") or 1
@@ -1022,15 +1099,29 @@ def api_firstboard_setup():
             boards = int(m.group(2)) if m else lb
             if boards <= 1:                       # 只看首板，排除连板/接力
                 first.append(x)
+            else:
+                relay.append(x)
         import bottom_surge as _bs
         ranked = firstboard_setup.rank(first, lambda c: _bs.daily_k(c, n=40))
         strong = [r for r in ranked if r.get("verdict") == "强候选"]
         pick = strong[0] if strong else (ranked[0] if ranked else None)
+        broken = [{
+            "code": x.get("code"), "name": x.get("name"),
+            "pct": x.get("pct"), "break_count": x.get("break_count"),
+            "first_time": x.get("first_time"), "industry": x.get("industry"),
+            "amount_yi": x.get("amount_yi"),
+        } for x in zb]
+        broken.sort(key=lambda b: -(b.get("pct") or 0))
         return {
             "ok": True,
             "asof": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            # counts 是「口径对账」，解决「我明明看见涨停了却没显示」的疑问：
+            # 涨停 N 只里，首板 first 参与评分，连板 relay 归连板模块，炸板 broken 不评分
+            "counts": {"zt": len(zt), "first": len(first),
+                       "relay": len(relay), "broken": len(zb)},
             "zt_count": len(zt), "first_count": len(first),
-            "pick": pick, "ranked": ranked[:12],
+            "pick": pick, "ranked": ranked[:60], "ranked_total": len(ranked),
+            "broken": broken[:20], "broken_total": len(broken),
             "weights": {"trend": firstboard_setup.W_TREND, "flow": firstboard_setup.W_FLOW,
                         "volume": firstboard_setup.W_VOL, "setup": firstboard_setup.W_SETUP,
                         "seal": firstboard_setup.W_SEAL},
@@ -1381,6 +1472,34 @@ def api_bottom_surge():
         # 兜底：雷达故障绝不允许 500 拖垮工作台其它 tab
         return jsonify({"mk": "bottom_surge", "state": "error", "error": f"{type(e).__name__}: {e}",
                         "stale": True, "age_sec": None, "meta": {}, "rows": []})
+
+
+@app.route("/api/board_orders", methods=["GET", "POST"])
+def api_board_orders():
+    """【2026-12-01】排单打板：加入/撤销/查看。
+
+    排单 = 用户自己在券商挂涨停排单，本系统只做盯盘提醒（DRY_RUN）。
+    POST {action:"add", code, name, zt_price} / {action:"cancel", id}。"""
+    bw = board_watch.instance()
+    if request.method == "POST":
+        d = request.get_json(silent=True) or {}
+        action = str(d.get("action") or "")
+        try:
+            if action == "add":
+                code = str(d.get("code") or "").strip()
+                name = str(d.get("name") or "").strip()
+                zt_price = float(d.get("zt_price") or 0)
+                if not code or zt_price <= 0:
+                    return jsonify({"ok": False, "error": "缺 code / zt_price"})
+                order, created = bw.add(code, name, zt_price,
+                                        source=str(d.get("source") or "底部突围首板"))
+                return jsonify({"ok": True, "created": created, "order": order})
+            if action == "cancel":
+                return jsonify({"ok": bw.cancel(str(d.get("id") or ""))})
+            return jsonify({"ok": False, "error": f"未知 action: {action}"})
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}"})
+    return jsonify(bw.snapshot())
 
 
 @app.route("/api/position_watch")
@@ -2217,6 +2336,7 @@ if __name__ == "__main__":
     lk.start()
     fadv.start()   # M6：期货超短顾问（主力探测+实时/分时+快讯线程）
     brank.start()  # M7：板块榜（腾讯官方涨速 → 短线精灵板块/概念涨速事件）
+    board_watch.instance().start()  # 2026-12-01：排单打板盯盘线程（无排单时空转，零开销）
     tboard.start()  # M10：细分题材反向索引（缓存命中则跳过，失败降级行业兜底）
     start_strategy()  # 首板雷达 v2：趋势题材 / 昨日涨停基线 / 快讯催化（后台低频）
     bottom_radar.instance().warm()  # 体检剩余项：预热慢接口，首个请求不再阻塞 13s

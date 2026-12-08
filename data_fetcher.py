@@ -405,49 +405,55 @@ class MarketData:
             self.last_update["concepts"] = datetime.now()
         return rows
 
-    # ---------------- 板块（同花顺） ----------------
+    # ---------------- 板块（东财实时口径，2026-12-08 起） ----------------
     def fetch_sectors(self):
-        df = ak.stock_board_industry_summary_ths()
-        now = time.time()
-        # 非交易时段（午休/收盘/盘前）：同花顺返回的涨跌幅是上次收盘的冻结快照，
-        # 相邻两帧差分恒为 0，毫无参考价值，直接把涨速置空让前端显示「--」
+        """行业板块行情：改为东财全市场实时快照聚合（em_snapshot.sector_board）。
+
+        原实现用同花顺 `stock_board_industry_summary_ths()`，**盘中 pct 不刷新**（涨速列恒为
+        `--`），已无法支撑用户「实时掌握全局板块资金」的用法。新口径每轮拉一次全 A 快照
+        （5224 只约 4 秒，45 秒缓存），本地按行业聚合，字段照旧，另加 zt_count / amount。
+        """
+        import em_snapshot
+        boards = em_snapshot.sector_board()
+        if not boards:
+            return []
         mkt_status, _ = market_status()
         in_trading = (mkt_status == "trading")
+        now = time.time()
         rows = []
-        for _, r in df.iterrows():
+        for b in boards:
+            lead = (b.get("top_pct") or [{}])[0]
             rows.append({
-                "name": str(r["板块"]),
-                "pct": float(r["涨跌幅"]),
-                "amount": float(r["总成交额"]),      # 亿
-                "net_inflow": float(r["净流入"]),     # 亿
-                "up_count": int(r["上涨家数"]),
-                "down_count": int(r["下跌家数"]),
-                "leader": str(r["领涨股"]),
-                "leader_pct": float(r["领涨股-涨跌幅"]) if r["领涨股-涨跌幅"] != "-" else 0.0,
+                "name": b["plate"],
+                "pct": float(b["pct"]),
+                "amount": float(b.get("amount") or 0.0),      # 亿
+                "net_inflow": round(b["netin"] / 1e8, 2),     # 亿
+                "up_count": int(b["up"]),
+                "down_count": int(b.get("down") or 0),
+                "leader": str(lead.get("name") or "--"),
+                "leader_pct": float(lead.get("pct") or 0.0),
+                "zt_count": int(b.get("zt") or 0),
+                "speed_em_5m": float(b.get("speed") or 0.0),  # 东财分钟涨速（成交额加权）
+                "leaders": b.get("leaders") or [],
             })
         pct_map = {r["name"]: r["pct"] for r in rows}
-        # 先取上一帧涨速（用更新前的历史），再写入新快照
         speeds = self._tracker.speed(pct_map, ts=now)
         self._tracker.update(now, pct_map)
         for r in rows:
             sp = speeds.get(r["name"], {})
-            sp1 = sp.get(60)
-            sp5 = sp.get(300)
-            # 同花顺 stock_board_industry_summary_ths() 在盘中 pct 不更新（数据源限制），
-            # 计算出来的涨速恒为 0 无参考价值，统一置空让前端显示「--」并提示
-            if not in_trading or sp1 == 0:
-                sp1 = None
-            if not in_trading or sp5 == 0:
-                sp5 = None
-            r["speed_1m"] = sp1
-            r["speed_5m"] = sp5
+            sp1, sp5 = sp.get(60), sp.get(300)
+            # 东财 pct 每轮真实刷新，差分涨速首次可用；非交易时段仍置空避免误导
+            r["speed_1m"] = sp1 if in_trading else None
+            r["speed_5m"] = sp5 if in_trading else None
         rows.sort(key=lambda x: -x["pct"])
         with self.lock:
             self.sectors = rows
             self.last_update["sectors"] = datetime.now()
-            # 给每个一级行业加"代表题材"列（精选硬编码：ths 概念没盘中数据，关键词匹配不准）
             for s in rows:
-                s["representative_concepts"] = INDUSTRY_CONCEPT_MAP.get(s["name"], [])
+                _k = s["name"].rstrip("ⅡⅢ")
+                s["representative_concepts"] = (INDUSTRY_CONCEPT_MAP.get(s["name"])
+                                                or INDUSTRY_CONCEPT_MAP.get(_k) or [])
+        return rows
 
 
 
@@ -493,6 +499,11 @@ class MarketData:
                     "pct": round(float(r["涨跌幅"]), 2),
                     "speed": r.get("涨速", None),
                     "break_count": int(r["炸板次数"]),
+                    # 【2026-12-07】补首封时间：首板雷达「炸板池」区要回答
+                    # 「几点封的、什么时候炸的」（当日万科 14:17 封 3.16 后炸）
+                    "first_time": str(r.get("首次封板时间") or ""),
+                    "last_time": str(r.get("最后封板时间") or ""),
+                    "limit_price": round(float(r.get("涨停价") or 0), 2),
                     "amount_yi": round(float(r["成交额"]) / 1e8, 2),
                     "industry": str(r["所属行业"]),
                 })

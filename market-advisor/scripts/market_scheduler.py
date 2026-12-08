@@ -469,9 +469,6 @@ def _xgb_empty(reason):
 #       扫全 A（5582 只 ≈ 4.4 秒，60 秒缓存）。
 #       板块整体涨速 = 成分股涨速均值（含下跌票，避免只挑涨的虚高）；
 #       异动先锋 = 板块内涨速前 2 只；板块至少 2 只个股涨速过门槛才算「板块异动」。
-_PULLUP_CACHE = {"ts": 0.0, "data": None}
-_PULLUP_TTL = 60.0
-_PULLUP_MIN_SPEED = 0.5      # 个股分钟涨速门槛(%)：低于此不算「资金异动拉升」
 _PULLUP_BATCH = 300
 
 
@@ -493,64 +490,175 @@ def _load_a_codes():
         return []
 
 
-def fetch_pullup_radar(top_sectors=5, top_stocks=2):
-    """模块六数据源：全市场分钟涨速榜 → 按所属行业聚合。
+# ==================== 【2026-12-08】全市场实时快照 · 行业榜 · 尾盘抢筹引擎 ====================
+# 用户口径（2026-12-08 当面明确）：尾盘该看的是「当天全部热点数据」——板块涨幅 + 板块/个股主力资金
+# + 涨停结构 + 实时涨速异动，用来判断次日涨停预期；旧 14:40 口径是「操作池白名单 + 距当日最高
+# 0.5% 硬砍」，方向错了：今天 14:40 把主力净流入 10.7 亿、收盘 +7.76% 的拓维信息判成「伪强势」剔除。
+# 数据源全部走东财 ulist.np/get（300 只/批，全 A 5224 只约 4.4 秒，45 秒缓存）：
+#   f3 涨幅 / f22 分钟涨速 / f62 主力净流入 / f184 净占比 / f6 成交额 / f8 换手 / f10 量比 / f100 行业
+_SNAP_CACHE = {"ts": 0.0, "rows": None}
+_SNAP_TTL = 45.0
+TAIL_ALPHA_SOURCE = "尾盘抢筹"
+TAIL_ALPHA_BONUS = 25.0     # 尾盘抢筹源排序补偿，避免被连板动量/涨停池淹没
+_TAIL_BAN_PLATES = {"银行Ⅱ", "保险Ⅱ", "证券Ⅱ", "多元金融"}   # 尾盘博涨停不碰大金融
 
-    返回 [{plate, speed, stocks:[{name, symbol, speed, pct}]}]，按板块整体涨速降序；
-    取数失败返回 []（报告回落「暂无明显资金异速拉升迹象」），绝不抛异常阻断主流程。
-    """
+
+def scan_market_snapshot():
+    """全市场实时快照（一次扫描，多处复用）。取数失败返回 []。"""
     now = time.time()
-    if _PULLUP_CACHE["data"] is not None and now - _PULLUP_CACHE["ts"] < _PULLUP_TTL:
-        return _PULLUP_CACHE["data"]
+    if _SNAP_CACHE["rows"] is not None and now - _SNAP_CACHE["ts"] < _SNAP_TTL:
+        return _SNAP_CACHE["rows"]
     codes = _load_a_codes()
     if not codes:
         return []
-    rows = []
+    raw = []
     for i in range(0, len(codes), _PULLUP_BATCH):
         secids = ",".join(_em_secid(c) for c in codes[i:i + _PULLUP_BATCH])
         url = ("https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2"
-               "&fields=f12,f14,f3,f22,f100&secids=" + secids)
+               "&fields=f2,f3,f6,f8,f10,f12,f14,f22,f62,f100,f184&secids=" + secids)
         for attempt in range(2):
             try:
                 r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
-                rows.extend((r.json().get("data") or {}).get("diff") or [])
+                raw.extend((r.json().get("data") or {}).get("diff") or [])
                 break
             except Exception as e:
                 if attempt:
-                    print(f"[WARN] 静默异常已显式化 @pullup_radar(批次{i // _PULLUP_BATCH}): "
+                    print(f"[WARN] 静默异常已显式化 @scan_market(批次{i // _PULLUP_BATCH}): "
                           f"{type(e).__name__}: {e}")
-    if not rows:
-        return []
 
-    by_plate = {}
-    for x in rows:
-        plate = str(x.get("f100") or "").strip()
+    def _num(v, d=0.0):
+        return float(v) if isinstance(v, (int, float)) else d
+
+    rows = []
+    for x in raw:
         name = str(x.get("f14") or "").strip()
-        speed = x.get("f22")
-        if not plate or not name or not isinstance(speed, (int, float)):
+        sym = str(x.get("f12") or "").strip()
+        pct = x.get("f3")
+        if not name or len(sym) != 6 or not isinstance(pct, (int, float)):
             continue
-        if "ST" in name.upper() or "退" in name:   # 与统一操作池口径一致：ST/退市不进异动榜
-            continue
-        by_plate.setdefault(plate, []).append({
-            "name": name, "symbol": str(x.get("f12") or ""),
-            "speed": float(speed), "pct": float(x.get("f3") or 0),
+        rows.append({
+            "symbol": sym, "name": name, "industry": str(x.get("f100") or "").strip(),
+            "price": _num(x.get("f2")), "pct": float(pct), "speed": _num(x.get("f22")),
+            "amt": _num(x.get("f6")), "turnover": _num(x.get("f8")), "volratio": _num(x.get("f10")),
+            "netin": _num(x.get("f62")), "netin_pct": _num(x.get("f184")),
         })
+    if rows:
+        _SNAP_CACHE.update({"ts": now, "rows": rows})
+    return rows
 
-    out = []
-    for plate, mem in by_plate.items():
-        hot = [m for m in mem if m["speed"] >= _PULLUP_MIN_SPEED]
-        if len(hot) < 2:
+
+def sector_board(snapshot=None, exclude=None):
+    """实时行业榜：成交额加权涨幅/涨速 + 主力净流入合计 + 涨停家数 + 上涨家数。
+
+    排序分 = 净流入(亿)×0.5 + 涨幅×5 + 涨停×2，即「钱 + 强度 + 赚钱效应」三者合看。
+    """
+    snap = snapshot if snapshot is not None else scan_market_snapshot()
+    acc = {}
+    for x in snap:
+        p = x.get("industry")
+        if not p or (exclude and p in exclude):
             continue
-        avg = sum(m["speed"] for m in mem) / len(mem)
-        hot.sort(key=lambda m: m["speed"], reverse=True)
-        # 排序看「板块内异动只数 + 最强票涨速」，不用均值：均值被大市值躺平票稀释，
-        # 真实异动板块会被排在噪音板块后面。
-        out.append({"plate": plate, "speed": round(avg, 2), "n_hot": len(hot),
-                    "stocks": hot[:top_stocks]})
-    out.sort(key=lambda s: (s["n_hot"], s["stocks"][0]["speed"] if s["stocks"] else 0), reverse=True)
-    out = out[:top_sectors]
-    _PULLUP_CACHE.update({"ts": now, "data": out})
+        d = acc.setdefault(p, {"plate": p, "n": 0, "amt": 0.0, "netin": 0.0,
+                               "wsum": 0.0, "spd": 0.0, "zt": 0, "up": 0, "members": []})
+        amt = x["amt"]
+        d["n"] += 1; d["amt"] += amt; d["netin"] += x["netin"]
+        d["wsum"] += x["pct"] * amt; d["spd"] += x["speed"] * amt
+        if x["pct"] >= 9.8:
+            d["zt"] += 1
+        if x["pct"] > 0:
+            d["up"] += 1
+        d["members"].append(x)
+    out = []
+    for d in acc.values():
+        if d["amt"] <= 0 or d["n"] < 3:
+            continue
+        pct = d["wsum"] / d["amt"]
+        netin = d["netin"]
+        leaders = sorted(d["members"], key=lambda m: -m["speed"])[:2]
+        out.append({"plate": d["plate"], "pct": round(pct, 2), "speed": round(d["spd"] / d["amt"], 2),
+                    "netin": netin, "zt": d["zt"], "up": d["up"], "n": d["n"],
+                    "score": round(abs(netin) / 1e8 * 0.5 + pct * 5 + d["zt"] * 2, 1),
+                    "leaders": [{"name": m["name"], "speed": m["speed"], "pct": m["pct"]} for m in leaders]})
+    out.sort(key=lambda b: -(b["netin"] / 1e8 * 0.5 + b["pct"] * 5 + b["zt"] * 2))
     return out
+
+
+def _tail_ok(x):
+    """尾盘抢筹个股通用门槛：已启动、还买得进、有真钱、够活跃、非 ST/新股。"""
+    nm = x.get("name") or ""
+    if nm.startswith(("N", "C")) or "ST" in nm.upper() or "退" in nm:
+        return False
+    if not (2.5 <= x["pct"] <= 9.5):          # 封板的次日买不到，太温的没有涨停预期
+        return False
+    if x["netin"] < 0.3e8 or x["netin_pct"] < 2.0:
+        return False
+    if x["amt"] < 8e8 or not (3.0 <= x["turnover"] <= 40.0):
+        return False
+    if x["speed"] < 0 or x["price"] < 3:
+        return False
+    return True
+
+
+def tail_alpha_picks(snapshot=None, top_sectors=5, per_sector=2, max_total=6):
+    """尾盘抢筹 → 次日涨停预期。先选最强板块，再在板块内选「已启动、未封板、真金白银流入」的票；
+    另设「全局资金龙头」通道，防龙头股被板块排名挡在门外（如拓维信息在软件开发排第 8 位）。
+    """
+    snap = snapshot if snapshot is not None else scan_market_snapshot()
+    if not snap:
+        return []
+    boards = [b for b in sector_board(snap) if b["plate"] not in _TAIL_BAN_PLATES]
+    picked, out = set(), []
+    # 0) 全局资金龙头：跨板块，看绝对净流入量级（≥5亿）+ 尾盘仍在拉
+    stars = sorted([x for x in snap if _tail_ok(x) and x["netin"] >= 5e8 and x["speed"] >= 0.3],
+                   key=lambda x: -x["netin"])[:2]
+    _board_of = {b["plate"]: b for b in boards}
+    for x in stars:
+        b = _board_of.get(x["industry"]) or {"plate": x["industry"], "pct": 0.0, "netin": 0.0, "zt": 0}
+        picked.add(x["symbol"])
+        out.append(dict(x, score=round(min(100.0, 55 + x["netin"] / 1e8), 1), plate=b))
+    for b in boards:
+        if len(out) >= max_total:
+            break
+        cand = []
+        for x in snap:
+            if x["industry"] != b["plate"] or not _tail_ok(x):
+                continue
+            s = (35 * min(1.0, x["netin_pct"] / 12.0)
+                 + 25 * min(1.0, x["netin"] / 6e8)
+                 + 20 * min(1.0, x["speed"] / 1.5)
+                 + 10 * min(1.0, x["amt"] / 40e8)
+                 + 10 * min(1.0, b["pct"] / 6.0))
+            cand.append((s, x))
+        cand.sort(key=lambda t: -t[0])
+        for s, x in cand[:per_sector]:
+            if x["symbol"] in picked:
+                continue
+            picked.add(x["symbol"])
+            out.append(dict(x, score=round(s, 1), plate=b))
+    return out[:max_total]
+
+
+def tail_alpha_rows(stage=""):
+    """尾盘抢筹 → 统一操作池 contribution（只在尾盘时段启用）。"""
+    if stage != "14:40":
+        return []
+    try:
+        picks = tail_alpha_picks()
+    except Exception as e:
+        print(f"[WARN] 静默异常已显式化 @tail_alpha_rows: {type(e).__name__}: {e}")
+        return []
+    rows = []
+    for x in picks:
+        b = x["plate"]
+        rows.append({
+            "symbol": _ak_sym(x["symbol"]), "name": x["name"], "source": TAIL_ALPHA_SOURCE,
+            "signal": x["score"], "board_days": 1, "last_pct": x["pct"],
+            "plates": [b["plate"]],
+            "thesis": (f"{b['plate']}今日{b['pct']:+.2f}%（板块主力净流入{b['netin']/1e8:+.1f}亿，"
+                       f"涨停{b['zt']}家）；个股主力净流入{x['netin']/1e8:+.2f}亿（占比{x['netin_pct']:.1f}%）、"
+                       f"尾盘涨速{x['speed']:+.2f}%、换手{x['turnover']:.1f}% → 尾盘承接充分，博次日涨停"),
+        })
+    return rows
 
 
 def _xgb_from_akshare_cached():
@@ -1050,6 +1158,10 @@ def rank_operation_pool(entries, xgb, db, stage, hot_themes, mkt_temp=50, board=
         score = (consensus * 15.0 + signal * 0.35 + prog + sector_bonus + bs_bonus
                  + sf_bonus + rv_bonus + ar_bonus)   # ADR-0036 资金流 / ADR-0041 复盘重点
                  # 【2026-10-21】/ 竞价参考
+        # 【2026-12-08】尾盘抢筹源补偿：尾盘只用「板块资金强度 + 个股尾盘承接」这一条主线，
+        # 单源共识(15分)会被多源共识票/连板动量压过，必须补足才排得进前 3。
+        if stage == "14:40" and TAIL_ALPHA_SOURCE in sources:
+            score += TAIL_ALPHA_BONUS
         if mkt_temp < MORNING_GATE_TEMP:     # 弱市整体压低(决策层仍会拦)
             score *= 0.3
         _rec = (score, e, consensus, prog, sf_bonus, sf_why)
@@ -1488,9 +1600,18 @@ def _gather_pool_contributions(xgb, first_board_candidates, pool,
                                sorted_reasons, hot_themes, intel_candidates,
                                bottom_surge_rows=None,
                                review_focus_rows=None, self_rows=None,
-                               theme_arb_rows=None, battle_plan_rows=None):
+                               theme_arb_rows=None, battle_plan_rows=None,
+                               tail_rows=None):
     """归集所有模块的候选股，统一成 contribution 列表。"""
     contribs = []
+    # 0) 尾盘抢筹（2026-12-08 新增）：板块资金强度 + 个股尾盘承接 → 次日涨停预期，尾盘时段最优先
+    for x in (tail_rows or []):
+        contribs.append({
+            "symbol": x.get("symbol"), "name": x.get("name"),
+            "source": TAIL_ALPHA_SOURCE, "signal": x.get("signal", 80),
+            "board_days": x.get("board_days", 1), "last_pct": x.get("last_pct"),
+            "plates": x.get("plates") or [], "thesis": x.get("thesis", "尾盘抢筹"),
+        })
     # 1) 底部突围 · 首板新星 (board=1)
     for x in (first_board_candidates or [])[:5]:
         contribs.append({
@@ -4016,7 +4137,7 @@ STAGE_SOURCE_WHITELIST = {
               BATTLE_PLAN_SOURCE},   # ADR-0041 三源 + ADR-0052 盘后作战
     "14:40": {"龙首阴", "题材双雄", "补涨·首阴", "补涨池·高低切", "底部放量",
               REVIEW_FOCUS_SOURCE, SELF_SOURCE, THEME_ARB_SOURCE,
-              BATTLE_PLAN_SOURCE},   # ADR-0041 三源 + ADR-0052 盘后作战
+              BATTLE_PLAN_SOURCE, "尾盘抢筹"},   # ADR-0041 三源 + ADR-0052 盘后作战 + 尾盘抢筹引擎
 }
 
 EXIT_TEMP_GATE   = 45      # 10:40 持仓处理：温度低于此值一律偏向清仓
@@ -4956,6 +5077,12 @@ def _apply_dist_high_guard(stage, candidates):
         today = datetime.now().strftime("%Y-%m-%d")
         would = []
         for c in cands:
+            # 【2026-12-08】距高判据只约束「高位连板(≥3板)」。原口径对首板/尾盘抢筹票也要求
+            # 现价 ≥ 当日最高×0.995（即距高不超过 0.5%），而尾盘能买到的票几乎必然低于高点
+            # 1%~5%，结果连续多日把候选全部砍光——今天 14:40 连拓维信息(主力净流入10.7亿、
+            # 收盘+7.76%)都被判"伪强势"剔除。低板位票改用尾盘涨速/资金承接来判强弱。
+            if int(c.get("board_days") or 1) <= 2:
+                continue
             price, high, ok = _dist_high_price_and_peak(c)
             if not ok:
                 continue
@@ -5970,7 +6097,7 @@ def generate_report(stage):
         sorted_reasons, hot_themes, _intel_cands,
         bottom_surge_rows=_bottom_rows,
         review_focus_rows=_rv_rows, self_rows=_self_rows, theme_arb_rows=_ta_rows,
-        battle_plan_rows=_bp_rows)
+        battle_plan_rows=_bp_rows, tail_rows=tail_alpha_rows(stage))
     _op_pool = build_operation_pool(_contribs, load_operation_pool(), today_str)
     # 涨跌家数不可用时按中性 50 处理（不拿 0 当"冰点"参与打分）
     _mt0 = 50 if (not isinstance(xgb, dict) or xgb.get('_breadth_missing')) else xgb.get('temperature', 50)
@@ -6404,13 +6531,14 @@ def generate_report(stage):
             pioneer_text = ', '.join(stocks) if stocks else '暂无成分股明细'
             lines.append(f"  [{i+1}] {plate_name} (整体涨速: {pcp*100:+.2f}%) - 异动先锋: {pioneer_text}")
     else:
-        # 【2026-12-08】选股宝板块异动接口已断源 → 换东财全市场分钟涨速榜（口径见 fetch_pullup_radar）
-        _pullup = fetch_pullup_radar()
-        if _pullup:
-            for i, s in enumerate(_pullup):
-                pioneer_text = ', '.join(f"{m['name']}({m['speed']:+.2f}%)" for m in s['stocks']) or '暂无成分股明细'
-                lines.append(f"  [{i+1}] {s['plate']} (整体涨速: {s['speed']:+.2f}%，异动 {s.get('n_hot', 0)} 只) - 异动先锋: {pioneer_text}")
-            lines.append("  （源：东财全市场分钟涨速榜，按所属行业聚合；涨速≥%.1f%% 计入异动）" % _PULLUP_MIN_SPEED)
+        # 【2026-12-08】选股宝板块异动接口已断源 → 换东财全市场实时快照（口径见 sector_board）
+        _board = sector_board()
+        if _board:
+            for i, b in enumerate(_board[:5]):
+                pion = ', '.join(f"{m['name']}(涨速{m['speed']:+.2f}%)" for m in b['leaders']) or '暂无'
+                lines.append(f"  [{i+1}] {b['plate']} (涨幅{b['pct']:+.2f}% | 主力净流入{b['netin']/1e8:+.1f}亿"
+                             f" | 涨停{b['zt']}家 | 上涨{b['up']}/{b['n']}) - 异动先锋: {pion}")
+            lines.append("  （源：东财全市场实时快照；板块按「主力净流入+涨幅+涨停家数」排序）")
         else:
             lines.append("  (暂无明显资金异速拉升迹象)")
     lines.append("")

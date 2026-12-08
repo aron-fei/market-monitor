@@ -1086,7 +1086,7 @@
   .sp-card-fb .hd { background: #fff7e6; color: #9a6700; }
   .sp-card-fb .sp-list { max-height: 200px; }
   .mini-btn { font-size: 11px; padding: 2px 9px; border: 1px solid #d0d7de; border-radius: 6px;
-    background: #f6f8fa; color: #1f2328; cursor: pointer; }
+    background: #f6f8fa; color: #1f2328; cursor: pointer; white-space: nowrap; }
   .mini-btn:hover { background: #eaeef2; }
   /* ===== 首板推票 v2（L0/L1/L2）===== */
   .sp-card-fb .hd { display: flex; align-items: center; gap: 8px; }
@@ -1302,20 +1302,58 @@
   /* ============ 2026-12-08 重构：4 页布局 ============ */
   /* 内容区放宽：原来 1360px 上限让三栏看盘挤成一团 */
   .wb-wrap { max-width: 1840px; }
-  /* 看盘页：顶部整行（指数+宽度）+ 三栏（板块 / 涨停结构 / 异动+精灵） */
+  /* 看盘页 v2（2026-12-08 二次重构）：大盘压成一行顶条，四大件进四象限
+     权重：①板块涨幅榜 54%×54% / ②涨停与风险 46%×54% / ③个股异动 54%×46% / ④短线精灵 46%×46%
+     依据：驾驶舱分层（背景感知放边缘）+ 一屏盯盘四件套（板块/涨幅涨速/精灵/涨停结构） */
   .wb-watch-top { margin-bottom: 10px; }
-  .wb-watch-grid { display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1.2fr) minmax(0,1fr);
-                   gap: 10px; align-items: start; }
-  .wb-watch-cell { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  .wb-watch-grid { display: grid; grid-template-columns: minmax(0,1.17fr) minmax(0,1fr);
+                   gap: 10px; align-items: stretch; }
+  .wb-watch-cell { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
   .wb-watch-cell > .panel { margin-bottom: 0; }
-  /* 宽屏下每栏独立滚动，一屏看完三栏；窄屏回落自然流 */
+  /* 宽屏：四象限各自内部滚动，整页不滚；窄屏回落自然流 */
   @media (min-width: 1500px) {
-    .wb-watch-cell { max-height: calc(100vh - 210px); overflow-y: auto; padding-right: 2px; }
+    .wb-watch-grid { height: calc(100vh - 160px); grid-template-rows: minmax(0,1.17fr) minmax(0,1fr); }
+    .wb-watch-cell { overflow-y: auto; padding-right: 2px; }
     .wb-watch-cell::-webkit-scrollbar { width: 6px; }
     .wb-watch-cell::-webkit-scrollbar-thumb { background: #d0d7de; border-radius: 3px; }
   }
-  @media (max-width: 1499px) { .wb-watch-grid { grid-template-columns: minmax(0,1fr) minmax(0,1fr); } }
-  @media (max-width: 1000px) { .wb-watch-grid { grid-template-columns: minmax(0,1fr); } }
+  @media (max-width: 1499px) { .wb-watch-grid { grid-template-columns: minmax(0,1fr); } }
+  /* 大盘顶条（新模式）：6 指数 + 涨跌家数 + 情绪 + 炸板率 压成一行 */
+  .wb-new #w-top .panel { display: flex; flex-direction: row; align-items: center; gap: 12px;
+                          flex-wrap: wrap; padding: 6px 12px; margin-bottom: 10px; min-height: 0; }
+  .wb-new #w-top .panel-hd { display: none; }
+  .wb-new #w-top .idx-row { flex: 1 1 560px; min-width: 0; display: flex; flex-wrap: nowrap; gap: 6px; padding: 0; }
+  .wb-new #w-top .idx-card { flex: 1 1 0; min-width: 0; padding: 3px 8px; display: grid;
+                             grid-template-columns: auto auto; justify-content: start; column-gap: 5px;
+                             align-items: baseline; border-radius: 6px; }
+  .wb-new #w-top .idx-card .idx-name { grid-column: 1 / -1; font-size: 11px; line-height: 1.3; white-space: nowrap; }
+  .wb-new #w-top .idx-card .idx-price { font-size: 13px; margin: 0; line-height: 1.35; white-space: nowrap; }
+  .wb-new #w-top .idx-card .idx-chg { font-size: 11px; line-height: 1.35; white-space: nowrap; }
+  .wb-new #w-top .idx-card .idx-abs { display: none; }
+  .wb-new #w-top .idx-card .idx-sub { display: none; }
+  .wb-new #w-top .breadth-bar { flex: 0 0 auto; padding: 0; border-top: none; gap: 10px; flex-wrap: nowrap; }
+  .wb-new #w-top .breadth-left { gap: 6px; white-space: nowrap; }
+  .wb-new #w-top .b-bar { width: 64px; }
+  .wb-new #w-top .breadth-right { white-space: nowrap; font-size: 11.5px; }
+  /* 涨停与风险：情绪数字常驻 + 下面走 tab（连板天梯 / 炸板池 / 跌停池 / 首板蓄势 / 板块强度 / 题材趋势） */
+  .zt-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 6px; border-bottom: 1px solid #eaecef; }
+  .zt-tabs button { border: 1px solid #d0d7de; background: #fff; color: #57606a; font-size: 12px;
+                    padding: 3px 10px; border-radius: 7px; cursor: pointer; }
+  .zt-tabs button:hover { background: #f6f8fa; }
+  .zt-tabs button.active { background: #0969da; border-color: #0969da; color: #fff; font-weight: 600; }
+  .zt-block { display: none; }
+  .zt-block.on { display: block; }
+  .zt-block > .panel { border: none; box-shadow: none; margin: 0; }
+  .zt-block > .fb-v2 { margin-top: 0; }
+  .zt-block .fb-v2-hd { flex-wrap: wrap; row-gap: 4px; }
+  .zt-block .fb-v2-ctrl { flex: 0 0 auto; }
+  .zt-block .fb-v2-ctrl .mini-btn { flex: 0 0 auto; }
+  /* 情绪 7 数字在 1700px 视口下也保持一行 */
+  .wb-new .kpl-emo { padding: 2px 12px 8px; }
+  .wb-new .kpl-emo-cell { flex: 1 1 72px; padding: 5px 8px 5px 0; }
+  .wb-new .kpl-emo-cell + .kpl-emo-cell { padding-left: 8px; }
+  .wb-new .kpl-emo-cell span { font-size: 10px; }
+  .zt-block > .panel > .panel-hd { border-top: none; }
   /* 决策页 / 复盘页的折叠区（供票源、情绪周期等次要面板） */
   .wb-src-box { margin-top: 10px; border: 1px solid #d0d7de; border-radius: 10px; background: #fff; }
   .wb-src-box > summary { cursor: pointer; padding: 9px 14px; font-size: 12.5px; font-weight: 700;
@@ -2282,9 +2320,10 @@
       <section class="wb-section" data-section="watch" hidden data-page-node-id="wbSecWatch01">
         <div class="wb-watch-top" id="w-top" data-page-node-id="wbWTop01"></div>
         <div class="wb-watch-grid" data-page-node-id="wbWGrid01">
-          <div class="wb-watch-cell" id="w-left" data-page-node-id="wbWLeft01"></div>
-          <div class="wb-watch-cell" id="w-mid" data-page-node-id="wbWMid01"></div>
-          <div class="wb-watch-cell" id="w-right" data-page-node-id="wbWRight01"></div>
+          <div class="wb-watch-cell" id="w-q1" data-page-node-id="wbWQ1"></div>
+          <div class="wb-watch-cell" id="w-q2" data-page-node-id="wbWQ2"></div>
+          <div class="wb-watch-cell" id="w-q3" data-page-node-id="wbWQ3"></div>
+          <div class="wb-watch-cell" id="w-q4" data-page-node-id="wbWQ4"></div>
         </div>
       </section>
 
@@ -2577,7 +2616,7 @@ function renderIndices(list) {
       <div class="idx-card ${flash}">
         <div class="idx-name">${esc(idx.name)}</div>
         <div class="idx-price ${c}">${fmtNum(idx.price)}</div>
-        <div class="idx-chg ${c}">${fmtPct(idx.change)} (${fmtPct(idx.pct)}%)</div>
+        <div class="idx-chg ${c}"><span class="idx-abs">${fmtPct(idx.change)}</span><span class="idx-pct"> (${fmtPct(idx.pct)}%)</span></div>
         <div class="idx-sub">额 <b>${fmtNum(idx.amount_yi, 0)}</b>亿 · 高 <b>${fmtNum(idx.high)}</b> 低 <b>${fmtNum(idx.low)}</b></div>
       </div>`;
     lastIdxPrices[idx.code] = idx.price;
@@ -6416,12 +6455,83 @@ function wbRelocate() {
     if (!s || !to) return;
     [...s.querySelectorAll(':scope > .panel')].forEach(p => to.appendChild(p));
   };
-  // 看盘页
+  // 看盘页 v2：大盘顶条 + 四象限（板块 / 涨停与风险 / 个股异动 / 短线精灵）
+  document.documentElement.classList.add('wb-new');
   moveAll('market', '#w-top');
-  moveAll('sector', '#w-left');
-  moveAll('zt',     '#w-mid');
-  moveAll('screen', '#w-right');
-  moveAll('sprite', '#w-right');
+  moveAll('sector', '#w-q1');
+  moveAll('zt',     '#w-q2');
+  moveAll('screen', '#w-q3');
+  // 精灵面板里挂着的「题材趋势 · 低位挖掘」(fb-v2) → 先摘出来，稍后与题材套利一起并入「题材趋势」tab
+  const themeExtra = [];
+  const spSec = sec('sprite');
+  if (spSec) themeExtra.push(...spSec.querySelectorAll('.fb-v2'));
+  moveAll('sprite', '#w-q4');
+  // 短线精灵象限：异动事件流提到最前（临板首板/涨停炸板/板块涨速/个股涨速 4 张榜单卡留在下方）
+  const spPanel = document.querySelector('#w-q4 > .panel');
+  if (spPanel) {
+    const grid = spPanel.querySelector('.sp-grid');
+    const evHd = [...spPanel.querySelectorAll(':scope > .panel-hd')].find(h => /异动事件流/.test(h.textContent || ''));
+    const evWrap = spPanel.querySelector('.sp-ev-wrap');
+    if (grid && evHd && evWrap) {
+      const nodes = [evHd, evWrap];
+      const hint = spPanel.querySelector(':scope > .hint');
+      if (hint) nodes.push(hint);
+      nodes.forEach(n => spPanel.insertBefore(n, grid));
+    }
+  }
+  // 涨停与风险：情绪数字常驻，其余 5 块 + 题材趋势 收成 tab
+  const ztPanel = document.querySelector('#w-q2 > .panel');
+  if (ztPanel && !ztPanel._ztTabbed) {
+    ztPanel._ztTabbed = true;
+    const LABEL = [['首板蓄势雷达', '首板蓄势'], ['板块强度榜', '板块强度'], ['连板天梯', '连板天梯'],
+                   ['炸板池', '炸板池'], ['跌停池', '跌停池']];
+    const groups = [];
+    let cur = null;
+    [...ztPanel.children].forEach(el => {
+      if (el.classList.contains('panel-hd')) { cur = { hd: el, items: [el] }; groups.push(cur); }
+      else if (cur) cur.items.push(el);
+    });
+    const bar = document.createElement('div');
+    bar.className = 'zt-tabs';
+    const DEFAULT_TAB = '连板天梯';
+    const addBlock = (key, nodes) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'zt-block' + (key === DEFAULT_TAB ? ' on' : '');
+      wrap.dataset.ztTab = key;
+      nodes.forEach(nd => wrap.appendChild(nd));
+      ztPanel.appendChild(wrap);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = key;
+      btn.dataset.ztTab = key;
+      if (key === DEFAULT_TAB) btn.className = 'active';
+      bar.appendChild(btn);
+    };
+    groups.slice(1).forEach(g => {
+      const title = ((g.hd.querySelector('h3') || {}).textContent || '').trim();
+      const hit = LABEL.find(([k]) => title.includes(k));
+      addBlock(hit ? hit[1] : (title || '更多'), g.items);
+    });
+    // 题材趋势（趋势题材榜 + 低位挖掘观察池）并入同一组 tab
+    const themePanels = [...themeExtra];
+    const tSec = sec('theme');
+    if (tSec) themePanels.push(...tSec.querySelectorAll(':scope > .panel'));
+    if (themePanels.length) addBlock('题材趋势', themePanels);
+    const firstBlock = ztPanel.querySelector('.zt-block');
+    if (firstBlock) ztPanel.insertBefore(bar, firstBlock);
+    bar.addEventListener('click', e => {
+      const b = e.target.closest('button[data-zt-tab]');
+      if (!b) return;
+      bar.querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
+      ztPanel.querySelectorAll('.zt-block').forEach(w => w.classList.toggle('on', w.dataset.ztTab === b.dataset.ztTab));
+      if (b.dataset.ztTab === '题材趋势') { try { loadThemeArb(true); } catch (err) {} }
+    });
+    // 深链：?view=watch&zttab=炸板池 直接打开对应 tab
+    try {
+      const want = new URLSearchParams(location.search).get('zttab');
+      if (want) { const t = bar.querySelector('button[data-zt-tab="' + want + '"]'); if (t) t.click(); }
+    } catch (err) {}
+  }
   // 决策页：实时报告置顶；供票源进折叠区
   const rep = sec('reports');
   if (rep) {
@@ -6431,7 +6541,6 @@ function wbRelocate() {
     if (livePanel && dLive) dLive.appendChild(livePanel);
   }
   moveAll('bottom', '#d-src');
-  moveAll('theme',  '#d-src');
   moveAll('dragon', '#d-src');
   // 账户页
   moveAll('pwatch',    '#a-body');

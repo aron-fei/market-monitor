@@ -420,10 +420,12 @@
   .sector-tbl { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
   .sector-tbl th, .sector-tbl td { overflow: hidden; text-overflow: ellipsis; }
   .sector-tbl th { position: sticky; top: 0; background: #eef0f3; color: #656d76;
-            font-weight: 500; text-align: right; padding: 7px 12px; font-size: 11px;
+            font-weight: 500; text-align: right; padding: 7px 7px; font-size: 11px;
             border-bottom: 1px solid #d0d7de; white-space: nowrap; z-index: 1; }
-  .sector-tbl td { padding: 6px 12px; text-align: right; border-bottom: 1px solid #eaecef;
+  .sector-tbl td { padding: 6px 7px; text-align: right; border-bottom: 1px solid #eaecef;
             font-family: "SF Mono", Menlo, monospace; white-space: nowrap; }
+  .sector-tbl th:first-child, .sector-tbl td:first-child { padding-left: 10px; }
+  .sector-tbl th:last-child, .sector-tbl td:last-child { padding-right: 10px; }
   .sector-tbl th:first-child, .sector-tbl td:first-child { text-align: left; }
   .sector-tbl td:first-child { font-family: inherit; }
   .sector-tbl tr:hover td { background: #f0f4f8; }
@@ -750,7 +752,7 @@
                 padding: 3px 10px; border-radius: 5px; cursor: pointer; }
   .tabs button.active { background: #0969da; border-color: #0969da; color: #fff; font-weight: 600; }
   .c-up { color: #cf222e; } .c-down { color: #1a7f37; } .c-dim { color: #8c959f; } .c-warn { color: #9a6700; }
-  .speed-chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; font-weight: 600; }
+  .speed-chip { font-size: 11px; padding: 1px 4px; border-radius: 4px; font-weight: 600; }
   .speed-chip.fast-up { background: rgba(207,34,46,.12); color: #a40e26; }
   .speed-chip.fast-down { background: rgba(26,127,55,.12); color: #1a7f37; }
   .speed-chip.mute { background: #eaeef2; color: #8c959f; }
@@ -1294,6 +1296,40 @@
   .nl-pick-mid .up { color: #cf222e; } .nl-pick-mid .dn { color: #1a7f37; }
   .nl-pick-mid .score { color: #9a6700; font-weight: 600; }
   .nl-pick-logic { color: #656d76; font-size: 12px; line-height: 1.7; }
+  .nl-stale { margin: 0 0 8px; padding: 7px 10px; border-radius: 6px; font-size: 12px;
+              background: #fff8c5; border: 1px solid #d4a72c; color: #7d4e00; }
+
+  /* ============ 2026-12-08 重构：4 页布局 ============ */
+  /* 内容区放宽：原来 1360px 上限让三栏看盘挤成一团 */
+  .wb-wrap { max-width: 1840px; }
+  /* 看盘页：顶部整行（指数+宽度）+ 三栏（板块 / 涨停结构 / 异动+精灵） */
+  .wb-watch-top { margin-bottom: 10px; }
+  .wb-watch-grid { display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1.2fr) minmax(0,1fr);
+                   gap: 10px; align-items: start; }
+  .wb-watch-cell { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  .wb-watch-cell > .panel { margin-bottom: 0; }
+  /* 宽屏下每栏独立滚动，一屏看完三栏；窄屏回落自然流 */
+  @media (min-width: 1500px) {
+    .wb-watch-cell { max-height: calc(100vh - 210px); overflow-y: auto; padding-right: 2px; }
+    .wb-watch-cell::-webkit-scrollbar { width: 6px; }
+    .wb-watch-cell::-webkit-scrollbar-thumb { background: #d0d7de; border-radius: 3px; }
+  }
+  @media (max-width: 1499px) { .wb-watch-grid { grid-template-columns: minmax(0,1fr) minmax(0,1fr); } }
+  @media (max-width: 1000px) { .wb-watch-grid { grid-template-columns: minmax(0,1fr); } }
+  /* 决策页 / 复盘页的折叠区（供票源、情绪周期等次要面板） */
+  .wb-src-box { margin-top: 10px; border: 1px solid #d0d7de; border-radius: 10px; background: #fff; }
+  .wb-src-box > summary { cursor: pointer; padding: 9px 14px; font-size: 12.5px; font-weight: 700;
+                          color: #3d4148; list-style: none; user-select: none; }
+  .wb-src-box > summary::-webkit-details-marker { display: none; }
+  .wb-src-box > summary::before { content: "▸ "; color: #8c959f; }
+  .wb-src-box[open] > summary::before { content: "▾ "; }
+  .wb-src-box > summary:hover { background: #f6f8fa; }
+  .wb-src-box > div { padding: 0 10px 10px; }
+  .wb-src-box .panel { margin-bottom: 10px; }
+  /* 一级菜单即页面：单视图组不再展开二级 */
+  .wb-group.single .wb-submenu { display: none !important; }
+  .wb-group.single .g-arrow { display: none; }
+  .wb-group-item { padding: 11px 12px; font-size: 13px; }
 </style>
 </head>
 <body data-page-node-id="bHgOswH7xlQ2sRCFNoFcwp">
@@ -1321,37 +1357,62 @@
         <button data-mk="us" data-page-node-id="TzAfvZneL9uoMrXYkO3MFa">美股隔夜</button>
         <button data-mk="fut" data-page-node-id="gzWHkIUgg7DOCfrEhCYs3b">国内期货</button>
       </div>
-      <div class="wb-mk-tip" id="wb-mk-tip" data-page-node-id="tarViAohACJir3uhkq70g0">A股 5 组 · 17 视图 · 多市场行情参考</div>
+      <div class="wb-mk-tip" id="wb-mk-tip" data-page-node-id="tarViAohACJir3uhkq70g0">A股 4 页（决策/看盘/账户/复盘）· 多市场仅作参考</div>
       <!-- 置顶常驻：我的自选（永远可见，点此直达）。2026-11-17 应用户要求移除「看盘指引」 -->
       <div class="wb-pin" data-page-node-id="wbPin01">
         <div class="wb-pin-item wl-pin" id="nav-watchlist" data-page-node-id="wbWlPin01" title="我的自选股池（DK操盘线），点击查看">⭐ 我的自选<span class="badge" id="wl-nav-count">0</span></div>
       </div>
       <div class="wb-nav-list" id="wb-nav-ash" data-page-node-id="3yCBmJ8jzvc7syUU8ltj05">
-        <!-- 2026-11-05 v2：一级 tab 点击展开，二级 tab 菜单缩进在下方（树形层级） -->
+        <!-- 2026-12-08 重构：17 个视图收敛成 4 个页面（决策/看盘/账户/复盘）。
+             每组只挂 1 个视图 → 一级菜单即页面入口，二级菜单不再展开。
+             旧面板全部保留在 #wb-nav-source，靠 wbRelocate() 搬进新页面；?legacy=1 可回到旧导航。 -->
         <div class="wb-group">
-          <div class="wb-group-item" data-group="watch"><span class="g-label">📡 实时看盘</span><span class="gcount">5</span><span class="g-arrow">▾</span></div>
+          <div class="wb-group-item active" data-group="decide"><span class="g-label">🎯 决策</span><span class="g-arrow">▸</span></div>
+          <div class="wb-submenu" data-sub="decide" hidden></div>
+        </div>
+        <div class="wb-group">
+          <div class="wb-group-item" data-group="watch"><span class="g-label">📡 看盘</span><span class="g-arrow">▸</span></div>
           <div class="wb-submenu" data-sub="watch" hidden></div>
         </div>
         <div class="wb-group">
-          <div class="wb-group-item active open" data-group="decide"><span class="g-label">🎯 决策候选</span><span class="gcount">5</span><span class="g-arrow">▾</span></div>
-          <div class="wb-submenu" data-sub="decide"></div>
+          <div class="wb-group-item" data-group="account"><span class="g-label">💼 账户</span><span class="g-arrow">▸</span></div>
+          <div class="wb-submenu" data-sub="account" hidden></div>
         </div>
         <div class="wb-group">
-          <div class="wb-group-item" data-group="position"><span class="g-label">💼 持仓账户</span><span class="gcount">2</span><span class="g-arrow">▾</span></div>
-          <div class="wb-submenu" data-sub="position" hidden></div>
-        </div>
-        <div class="wb-group">
-          <div class="wb-group-item" data-group="review"><span class="g-label">🛡️ 复盘规则</span><span class="gcount">2</span><span class="g-arrow">▾</span></div>
+          <div class="wb-group-item" data-group="review"><span class="g-label">🛡️ 复盘</span><span class="g-arrow">▸</span></div>
           <div class="wb-submenu" data-sub="review" hidden></div>
         </div>
-        <div class="wb-group">
-          <div class="wb-group-item" data-group="bg"><span class="g-label">🌐 背景参考</span><span class="gcount">2</span><span class="g-arrow">▾</span></div>
-          <div class="wb-submenu" data-sub="bg" hidden></div>
+        <!-- 旧面板（龙头候选/题材套利/联动观察/操盘心法…）：默认收起，legacy 模式才展开 -->
+        <div class="wb-group" id="wb-group-more" hidden>
+          <div class="wb-group-item" data-group="more"><span class="g-label">🗄️ 旧面板</span><span class="gcount">15</span><span class="g-arrow">▾</span></div>
+          <div class="wb-submenu" data-sub="more" hidden></div>
+        </div>
+        <div class="wb-group" id="wb-group-legacy" hidden>
+          <div class="wb-group-item" data-group="lwatch"><span class="g-label">📡 实时看盘(旧)</span><span class="g-arrow">▾</span></div>
+          <div class="wb-submenu" data-sub="lwatch" hidden></div>
+        </div>
+        <div class="wb-group" id="wb-group-legacy2" hidden>
+          <div class="wb-group-item" data-group="ldecide"><span class="g-label">🎯 决策候选(旧)</span><span class="g-arrow">▾</span></div>
+          <div class="wb-submenu" data-sub="ldecide" hidden></div>
+        </div>
+        <div class="wb-group" id="wb-group-legacy3" hidden>
+          <div class="wb-group-item" data-group="lposition"><span class="g-label">💼 持仓账户(旧)</span><span class="g-arrow">▾</span></div>
+          <div class="wb-submenu" data-sub="lposition" hidden></div>
+        </div>
+        <div class="wb-group" id="wb-group-legacy4" hidden>
+          <div class="wb-group-item" data-group="lreview"><span class="g-label">🛡️ 复盘规则(旧)</span><span class="g-arrow">▾</span></div>
+          <div class="wb-submenu" data-sub="lreview" hidden></div>
+        </div>
+        <div class="wb-group" id="wb-group-legacy5" hidden>
+          <div class="wb-group-item" data-group="lbg"><span class="g-label">🌐 背景参考(旧)</span><span class="g-arrow">▾</span></div>
+          <div class="wb-submenu" data-sub="lbg" hidden></div>
         </div>
         <!-- 原视图入口：DOM 保留在此，由 renderNavTree 按组「移动」到侧栏二级菜单，
              badge 的 id 与已绑定的 click 事件都不会因移动而丢失 -->
         <div id="wb-nav-source" hidden>
         <div class="wb-nav-item active" data-section="advisor" data-page-node-id="VLQQqMANs0MreGc87xg8Uc">⏰ 时段建议<span class="idtag out" title="推票结果本身（调度器产出的时段建议）">产出</span></div>
+        <div class="wb-nav-item" data-section="watch" data-page-node-id="wbNavWatch01">📡 全局看盘<span class="idtag bg" title="指数/宽度 + 板块资金 + 涨停结构 + 个股异动 + 短线精灵，一屏看完">一屏</span></div>
+        <div class="wb-nav-item" data-section="account" data-page-node-id="wbNavAcct01">💼 持仓·自选<span class="idtag risk" title="50万模拟盘卖点盯盘 + 真实持仓只读 + 自选股池">账户</span></div>
         <div class="wb-nav-item" data-section="linkage" data-page-node-id="lkNav01">🌐 联动观察<span class="idtag bg" title="未接入推票：美股/港股/期货映射，目前仅作人工盘前参考">背景</span></div>
         <div class="wb-nav-item" data-section="portfolio" data-page-node-id="qOad3w7u7hdEFOZpMfHLAh">💼 持仓管理<span class="idtag risk" title="真实持仓只读参照；策略用回测账户，真实盘不扰动选股">风控</span></div>
         <div class="wb-nav-item" data-section="market" data-page-node-id="nKktBIJgFA5ebmdRff90bD">📊 大盘速览<span class="idtag bg" title="决策背景：调度器另取选股宝自算温度，不读本 tab">背景</span></div>
@@ -1371,7 +1432,8 @@
         </div><!-- /#wb-nav-source -->
       </div>
       <div class="wb-nav-list" id="wb-nav-mk" hidden data-page-node-id="SiBYs7sSN7yFIXOHiwLJcR"></div>
-      <div class="wb-nav-legend"><b>我的自选</b>常驻顶部可见；一级分组<b>蓝边高亮＝当前所在组</b>，展开看二级说明与角色。</div>
+      <div class="wb-nav-legend"><b>决策</b>＝今天买什么；<b>看盘</b>＝钱往哪走；<b>账户</b>＝持仓与卖点；<b>复盘</b>＝明日闸门。
+        <a href="#" id="wb-legacy-toggle" style="color:#0969da;text-decoration:none">🗄️ 显示全部旧面板</a></div>
         <div class="mood-chip" data-page-node-id="UuvfEIlS2j0HToyKWO9sED">情绪系数 <b id="adv-mood3" data-page-node-id="VkEGQZCsKAw3A3MylHclhc">--</b></div>
     </aside>
 
@@ -1386,6 +1448,8 @@
 
       <!-- ===== 区域 1：时段建议（默认） ===== -->
       <section class="wb-section" data-section="advisor" data-page-node-id="a3aFAchHzmTrHghVAxPKYe">
+        <!-- 2026-12-08 重构：实时报告（含尾盘抢筹候选）搬到决策页顶部，不再等定点报告 -->
+        <div id="d-live" data-page-node-id="wbDLive01"></div>
         <div class="panel adv-panel" data-page-node-id="HYPKLTyYftwkAjNC48D6yo">
           <div class="adv-banner" data-page-node-id="LG4p46Z9aKJhQKqEG9YGsN">
             <span class="badge" id="adv-badge" data-page-node-id="rllE2Ss7MyBTUkvOMIOBAk">⏰ 时段建议</span>
@@ -1461,9 +1525,13 @@
             📌 三个窗口独立折叠（点 ▼ 按钮收起），状态本地保存。三窗口实时提示：买入窗口到点自动刷新并响铃，卖点信号炸板/回落/平位分级提示。<b data-page-node-id="T8DhISFdPvjvFqAhqY59qn">只参谋不替人下单</b>，买卖与止损位均为策略内置专家口径（仓位按情绪系数分档，当前 <span id="adv-mood2" data-page-node-id="kzU2B4xMyEu7kXNOxSemrA">--</span>）。
           </div>
         </div>
+        <!-- 2026-12-08 重构：供票源（底部放量 / 题材套利 / 龙头候选）收进决策页折叠区，
+             默认收起 —— 它们只解释「票从哪来」，不是每天盯的主界面；展开时才拉数据。 -->
+        <details class="wb-src-box" id="d-src-box" data-page-node-id="wbDSrcBox01">
+          <summary>🧰 供票源明细（底部放量 / 题材套利 / 龙头候选）· 展开才加载</summary>
+          <div id="d-src" data-page-node-id="wbDSrc01"></div>
+        </details>
       </section>
-
-      <!-- ===== 区域 1.5：联动观察（M4，ADR-0017：美股/港股/期货 → A股板块） ===== -->
       <section class="wb-section" data-section="linkage" hidden data-page-node-id="lkSec01">
         <div class="panel" data-page-node-id="lkPanel01">
           <div class="panel-hd" data-page-node-id="lkHd01">
@@ -1567,7 +1635,7 @@
                 <th title="同时点基准 = 20日均额 × 该 ETF 日内成交额分布曲线(当前时点)">基准亿</th>
                 <th title="今日成交额 ÷ 同时点基准，>1 为放量">倍数</th>
                 <th title="(外盘−内盘)×100×成交均价，单位亿元，正=主动买盘占优">净买亿</th>
-                <th title="按规模加权">涨跌%</th>
+                <th title="按规模加权">涨幅</th>
                 <th title="当前时点的日内成交额进度">进度</th>
               </tr></thead>
               <tbody id="gjd-core-body"><tr><td colspan="9" class="empty-tip" style="padding:12px">加载中…</td></tr></tbody>
@@ -1600,17 +1668,17 @@
       <!-- ===== 区域 4：板块涨幅 ===== -->
       <section class="wb-section" data-section="sector" hidden data-page-node-id="KMP1mDoD8rg8wsy1kdk37V">
         <div class="panel" data-page-node-id="X4kVEhrS5DyPNk9IR9xRLu">
-          <div class="panel-hd" data-page-node-id="GeI7u0ZRcKPPweKezlKWP6"><h3 data-page-node-id="UwZjI4JuW6ZNsldnioAEPI">🔥 板块涨幅榜</h3><span class="refresh-note" data-page-node-id="74edbIigV3EoyhIPhluRui">东财全市场实时口径 · 主力净流入/涨停家数为本地聚合 · 点表头排序</span></div>
+          <div class="panel-hd" data-page-node-id="GeI7u0ZRcKPPweKezlKWP6"><h3 data-page-node-id="UwZjI4JuW6ZNsldnioAEPI">🔥 板块涨幅榜</h3><span class="refresh-note" id="sector-stale" style="color:#bf8700;font-weight:700"></span><span class="refresh-note" data-page-node-id="74edbIigV3EoyhIPhluRui">东财全市场实时口径 · 主力净流入/涨停家数为本地聚合 · 点表头排序</span></div>
           <div class="panel-section" data-page-node-id="e9uMTHqw7K3y4ik5Kwqoyz">
             <table class="sector-tbl" id="tbl-sector-pct" data-page-node-id="4FZAWgdrQNslN3ITTv0Rsp">
               <thead data-page-node-id="yrpWHTZimWoVhdrnFqJNRC"><tr data-page-node-id="XA0AvfrnO2Dx6dOArYaBBQ">
-                <th class="sortable" data-sort="name" data-page-node-id="04k8z8RcCGJDRlJE9ZArEs">板块<span class="sort-arrow" data-page-node-id="ZZ5WkkSY5jqfVJbD44kRvH"></span></th>
-                <th class="sortable sort-active" data-sort="pct" data-page-node-id="ecX9udaPzAXsm9ZDEEVbXx">涨跌%<span class="sort-arrow" data-page-node-id="QPQVZoI7lY8Rmsmb1nLxza">▼</span></th>
-                <th class="sortable" data-sort="speed_1m" data-page-node-id="cKBtHFG0cEhwwB8Agf7xGB">涨速/分<span class="sort-arrow" data-page-node-id="NltktXA985HO7YqOpONLgy"></span></th>
-                <th class="sortable" data-sort="net_inflow" data-page-node-id="WtwHYSS3EvkzxV7WXBVqQe">主力净流入<span class="unit" data-page-node-id="1erGzyBCYE3eURN5BKOGse">亿</span><span class="sort-arrow" data-page-node-id="20PdQblr0G6qnLPr0Kby4y"></span></th>
-                <th class="sortable" data-sort="zt_count" data-page-node-id="ztcol01">涨停<span class="sort-arrow" data-page-node-id="ztcol02"></span></th>
-                <th data-page-node-id="rv2MQRHDHCs7drlWgRiy5v">代表题材</th>
-                <th data-page-node-id="AmMWVYlnma3VWrrcNkrHCV">领涨股</th>
+                <th class="sortable" data-sort="name" style="width:18%" data-page-node-id="04k8z8RcCGJDRlJE9ZArEs">板块<span class="sort-arrow" data-page-node-id="ZZ5WkkSY5jqfVJbD44kRvH"></span></th>
+                <th class="sortable sort-active" data-sort="pct" style="width:11%" data-page-node-id="ecX9udaPzAXsm9ZDEEVbXx">涨跌%<span class="sort-arrow" data-page-node-id="QPQVZoI7lY8Rmsmb1nLxza">▼</span></th>
+                <th class="sortable" data-sort="speed_1m" style="width:11%" data-page-node-id="cKBtHFG0cEhwwB8Agf7xGB">涨速<span class="sort-arrow" data-page-node-id="NltktXA985HO7YqOpONLgy"></span></th>
+                <th class="sortable" data-sort="net_inflow" style="width:12%" data-page-node-id="WtwHYSS3EvkzxV7WXBVqQe">净流入<span class="unit" data-page-node-id="1erGzyBCYE3eURN5BKOGse">亿</span><span class="sort-arrow" data-page-node-id="20PdQblr0G6qnLPr0Kby4y"></span></th>
+                <th class="sortable" data-sort="zt_count" style="width:7%" data-page-node-id="ztcol01">涨停<span class="sort-arrow" data-page-node-id="ztcol02"></span></th>
+                <th style="width:16%" data-page-node-id="rv2MQRHDHCs7drlWgRiy5v">题材</th>
+                <th style="width:25%" data-page-node-id="AmMWVYlnma3VWrrcNkrHCV">领涨</th>
               </tr></thead>
               <tbody data-page-node-id="RY5F0RV7NZniYpH1HUQdR1"></tbody>
             </table>
@@ -2083,6 +2151,12 @@
             </table>
           </div>
           <div class="hint" data-page-node-id="nFVRqftGEpmTm0d4SPr9Uy">口径：胜=次日收盘&gt;建议价；达标=次日最高触及目标价；止损=次日最低触及止损位。</div>        </div>
+        <!-- 2026-12-08 重构：操盘心法（情绪周期/防守三维/涨停基因）+ 国家队ETF + 报告归档
+             并入复盘页，不再单独占三个一级入口。 -->
+        <details class="wb-src-box" id="r-more-box" data-page-node-id="wbRMoreBox01">
+          <summary>🧭 情绪周期 · 防守三维 · 国家队ETF · 报告归档 · 展开才加载</summary>
+          <div id="r-more" data-page-node-id="wbRMore01"></div>
+        </details>
       </section>
 
       <!-- ===== 区域 10：操盘心法（恶魔心法：情绪周期+防守三维+心法8律+涨停基因） ===== -->
@@ -2200,6 +2274,23 @@
             <div class="empty-tip" data-page-node-id="ZrKU542kkeZ0kAlvMTPqEw">加载报告列表…</div>
           </div>
         </div>
+      </section>
+
+      <!-- ===== 2026-12-08 重构 · 全局看盘：把「大盘速览 / 板块涨幅 / 涨停结构 / 个股异动 / 短线精灵」
+           五个视图的面板搬进同一屏（wbRelocate 运行时迁移，DOM id 不变 → 渲染逻辑零改动）。
+           数据源只有两份：/api/dashboard（5s）+ /api/sprite（5s），不再各页各拉。 ===== -->
+      <section class="wb-section" data-section="watch" hidden data-page-node-id="wbSecWatch01">
+        <div class="wb-watch-top" id="w-top" data-page-node-id="wbWTop01"></div>
+        <div class="wb-watch-grid" data-page-node-id="wbWGrid01">
+          <div class="wb-watch-cell" id="w-left" data-page-node-id="wbWLeft01"></div>
+          <div class="wb-watch-cell" id="w-mid" data-page-node-id="wbWMid01"></div>
+          <div class="wb-watch-cell" id="w-right" data-page-node-id="wbWRight01"></div>
+        </div>
+      </section>
+
+      <!-- ===== 2026-12-08 重构 · 账户页：50 万模拟盘卖点盯盘 + 真实持仓（只读）+ 自选股池 ===== -->
+      <section class="wb-section" data-section="account" hidden data-page-node-id="wbSecAcct01">
+        <div id="a-body" data-page-node-id="wbABody01"></div>
       </section>
 
       <!-- ===== 多市场：港股（M1，ADR-0014） ===== -->
@@ -2509,8 +2600,9 @@ function renderSectors(sectors, N) {
     <tr class="sector-drill-row${opened ? ' open' : ''}" data-drill-theme="${esc(s.name)}" data-drill-dim="industry" title="点击展开「${esc(s.name)}」全部成分股（按涨幅从高到低），再点收起">
       <td class="name-cell"><span class="drill-arrow">▸</span>${esc(s.name)}</td>
       <td class="${pctCls(s.pct)}">${fmtPct(s.pct)}</td>
-      <td>${speedChip(s.speed_1m)}</td>
+      <td>${speedChip(s.speed_1m != null ? s.speed_1m : s.speed_em_5m)}</td>
       <td class="${pctCls(s.net_inflow)}">${fmtPct(s.net_inflow)}</td>
+      <td>${(s.zt_count > 0) ? `<b class="c-up">${s.zt_count}</b>` : '<span class="c-dim">—</span>'}</td>
       <td>${ctags || '<span class="c-dim" style="font-size:10px">—</span>'}</td>
       <td class="c-dim">${esc(s.leader)} <span class="${pctCls(s.leader_pct)}">${fmtPct(s.leader_pct)}</span></td>
     </tr>`;
@@ -2518,7 +2610,7 @@ function renderSectors(sectors, N) {
   let html = "";
   top.forEach(s => html += row(s));
   if (bottom.length) {
-    html += `<tr><td colspan="6" class="c-dim" style="text-align:center;padding:2px">······ 跌幅居前 ······</td></tr>`;
+    html += `<tr><td colspan="7" class="c-dim" style="text-align:center;padding:2px">······ 跌幅居前 ······</td></tr>`;
     bottom.forEach(s => html += row(s));
   }
   tb.innerHTML = html;
@@ -2560,7 +2652,9 @@ function _sectorCmp(a, b) {
       ? String(a.name||"").localeCompare(String(b.name||""), "zh-CN")
       : String(b.name||"").localeCompare(String(a.name||""), "zh-CN");
   }
-  const av = a[k], bv = b[k];
+  // 涨速列：盘中用真实差分 speed_1m，收盘/首帧回落东财分钟涨速 speed_em_5m
+  const eff = (o) => (k === "speed_1m" && (o.speed_1m == null)) ? o.speed_em_5m : o[k];
+  const av = eff(a), bv = eff(b);
   const aN = (av == null || isNaN(av)), bN = (bv == null || isNaN(bv));
   if (aN && bN) return 0;
   if (aN) return 1;
@@ -3148,12 +3242,19 @@ function renderScreen(screen) {
     renderFiveMin();
     return;
   }
-  $("screen-head").innerHTML = SCREEN_HEADS[curTab];
-  const list = screen[curTab] || [];
+  // 2026-12-08：涨速榜需要盘中连续两帧差分，收盘/冷启动时恒为空 → 自动回落到有数据的榜，
+  // 避免「个股异动」默认页看起来像坏了。
+  let _tab = curTab;
+  if (!(screen[_tab] || []).length) {
+    const alt = ["top_amount", "top_gainers", "speed_up"].find(k => (screen[k] || []).length);
+    if (alt) _tab = alt;
+  }
+  $("screen-head").innerHTML = SCREEN_HEADS[_tab];
+  const list = screen[_tab] || [];
   const tb = $("tbl-screen").querySelector("tbody");
   let html = "";
   list.forEach(s => {
-    if (curTab === "speed_up") {
+    if (_tab === "speed_up") {
       html += `<tr>
         <td class="name-cell">${esc(s.name)}</td>
         <td>${fmtNum(s.price)}</td>
@@ -3161,7 +3262,7 @@ function renderScreen(screen) {
         <td class="${pctCls(s.pct)}">${fmtPct(s.pct)}</td>
         <td>${fmtNum(s.amount_yi, 1)}</td>
       </tr>`;
-    } else if (curTab === "top_gainers") {
+    } else if (_tab === "top_gainers") {
       html += `<tr>
         <td class="name-cell">${esc(s.name)}</td>
         <td>${fmtNum(s.price)}</td>
@@ -3181,8 +3282,11 @@ function renderScreen(screen) {
   });
   tb.innerHTML = html ||
     '<tr><td colspan="5" class="empty-tip">数据积累中…（全A快照约75s刷新）</td></tr>';
-  if (curTab === "speed_up")
+  if (_tab === "speed_up")
     $("screen-hint").textContent = "筛选：成交额≥3亿 · 涨速为相邻两帧涨跌幅差分（全A 快照 20s 一轮）· 更完整的异动看板见「📡 短线精灵」";
+  else if (_tab !== curTab)
+    $("screen-hint").textContent = "涨速榜需盘中连续两帧差分，当前无数据 → 已自动显示「" +
+      (_tab === "top_amount" ? "成交额" : "涨幅") + "」榜";
 }
 
 let _lastMktStatus = "";   // 市场状态缓存（five_min 提示用）
@@ -3524,7 +3628,8 @@ async function spAdd(code, name) {
 
 async function loadSprite(force) {
   const sec = document.querySelector('.wb-section[data-section="sprite"]');
-  const active = sec && !sec.hidden;
+  // 2026-12-08 重构：精灵面板已搬进「看盘」页，按当前页面判定是否活跃
+  const active = _viewOn('watch', 'sprite') || (sec && !sec.hidden);
   // 非交易时段 + 未打开该 tab + 已初始化过 → 不轮询（省资源）
   if (!force && !active && _spSeq !== null && _lastMktStatus !== 'trading') return;
   try {
@@ -3984,7 +4089,7 @@ function restoreSectorDrill() {
     const exp = document.createElement('tr');
     exp.className = 'sector-drill-exp';
     const td = document.createElement('td');
-    td.colSpan = 6;
+    td.colSpan = 7;
     td.innerHTML = '<div class="drill-loading">展开成分股中…</div>';
     exp.appendChild(td);
     row.insertAdjacentElement('afterend', exp);
@@ -4011,7 +4116,7 @@ function bindSectorDrill() {
     const exp = document.createElement('tr');
     exp.className = 'sector-drill-exp';
     const td = document.createElement('td');
-    td.colSpan = 6;
+    td.colSpan = 7;
     td.innerHTML = '<div class="drill-loading">展开成分股中…</div>';
     exp.appendChild(td);
     row.insertAdjacentElement('afterend', exp);
@@ -4058,12 +4163,12 @@ document.addEventListener('DOMContentLoaded', function () {
   loadThemePick();
   loadDispatchDiag();
   loadStrategyCompass();
-  setInterval(function () { loadThemePick(); }, 20000);
-  setInterval(function () { loadDispatchDiag(); }, 60000);
-  setInterval(function () { loadStrategyCompass(); }, 60000);
+  setInterval(function () { if (_viewOn('watch', 'sprite')) loadThemePick(); }, 20000);
+  setInterval(function () { if (_viewOn('advisor')) loadDispatchDiag(); }, 60000);
+  setInterval(function () { if (_viewOn('advisor')) loadStrategyCompass(); }, 60000);
 });
 
-setInterval(() => loadSprite(), 5000);
+setInterval(() => { if (_viewOn('watch', 'sprite')) loadSprite(); }, 5000);
 
 // ================= 主轮询（大盘 + 板块 + 涨停 + 异动） =================
 // 跨页面统一状态条：面包屑右侧显示最近一次成功取数时间（所有视图共用）
@@ -4087,6 +4192,15 @@ async function pollDashboard() {
     renderIndices(d.indices);
     renderMiniSpeed(d);
     renderSectors(d.sectors, 12);
+    try {
+      const sm = d.sectors_meta || null, el = $('sector-stale');
+      if (el) {
+        if (sm && sm.stale) {
+          const lag = sm.asof ? Math.round((Date.now() / 1000 - sm.asof) / 60) : null;
+          el.textContent = lag != null ? `⚠️ 东财限流 · ${lag} 分钟前快照` : '⚠️ 东财不可用 · 无快照';
+        } else { el.textContent = ''; }
+      }
+    } catch (e) {}
     renderPools(d);
     renderScreen(d.screen);
     // 5分钟涨幅榜缓存（独立字段）
@@ -5878,8 +5992,7 @@ async function loadBoardOrders() {
     const r = await fetch('/api/board_orders');
     renderBoardOrders(await r.json());
     // 顺手刷新封板表里「已排单」状态
-    const sec = document.querySelector('.wb-section[data-section="bottom"]');
-    if (sec && !sec.hidden && _lastBsSnap) renderBsZt(_lastBsSnap);
+    if (_viewOn('advisor', 'bottom') && _lastBsSnap) renderBsZt(_lastBsSnap);
   } catch (e) { console.warn('board_orders 加载失败', e); }
 }
 
@@ -5897,8 +6010,7 @@ async function loadBoardOrders() {
 
 // 仅当该 tab 可见时每分钟刷新一次（隐藏时不打扰后端）
 setInterval(() => {
-  const sec = document.querySelector('.wb-section[data-section="bottom"]');
-  if (sec && !sec.hidden) { loadBottomSurge(); loadBoardOrders(); }
+  if (_viewOn('advisor', 'bottom')) { loadBottomSurge(); loadBoardOrders(); }
 }, 60000);
 
 // ================= 持仓盯盘 M9（ADR-0034）=================
@@ -5997,7 +6109,8 @@ function renderPositionWatch(d) {
 
 async function loadPositionWatch(force) {
   const sec = document.querySelector('.wb-section[data-section="pwatch"]');
-  const active = sec && !sec.hidden;
+  // 2026-12-08 重构：持仓盯盘已搬进「账户」页
+  const active = _viewOn('account', 'pwatch') || (sec && !sec.hidden);
   // 非交易时段 + 未打开该 tab + 已初始化过 → 不轮询（省资源）
   if (!force && !active && _pwSeq !== null && _lastMktStatus !== 'trading') return;
   try {
@@ -6211,7 +6324,7 @@ function loadGJD(force) {
       // 只在本 tab 可见时续期轮询，别白白打接口
       if (_gjdNext) clearTimeout(_gjdNext);
       _gjdNext = setTimeout(() => {
-        if (document.querySelector('.wb-section[data-section="gjd"]:not([hidden])')) loadGJD(false);
+        if (_viewOn('review', 'gjd')) loadGJD(false);
       }, 60000);
     });
 }
@@ -6225,38 +6338,178 @@ function loadGJD(force) {
 // 一级 6 组可展开/折叠 → 下方缩进显示二级视图菜单；内容区顶部只留面包屑。
 // 关键：二级项「移动」原 DOM 节点而非克隆 —— badge 的 id 与已绑定事件全部保留，
 // 所有 load*/render* 逻辑零改动，多市场(hk/us/fut)切换逻辑也保持原样。
-const WB_GROUPS = [
-  { id: 'watch',    label: '📡 实时看盘',   items: ['market', 'sector', 'zt', 'sprite', 'screen'] },
-  { id: 'decide',   label: '🎯 决策候选',   items: ['advisor', 'reports', 'dragon', 'theme', 'bottom'] },
-  { id: 'position', label: '💼 持仓账户',   items: ['portfolio', 'pwatch'] },
-  { id: 'review',   label: '🛡️ 复盘规则',   items: ['review', 'mind'] },
-  { id: 'bg',       label: '🌐 背景参考',   items: ['gjd', 'linkage'] },
+// ============ 2026-12-08 重构：4 页信息架构 ============
+// 旧 5 组 17 视图 → 决策 / 看盘 / 账户 / 复盘 四个页面。
+// 旧面板的 DOM 与渲染逻辑一行没删：wbRelocate() 在运行时把面板搬进新页面，
+// ?legacy=1（或点侧栏「显示全部旧面板」）回到旧导航，行为与重构前完全一致。
+const WB_LEGACY = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get('legacy');
+    if (q === '1') { localStorage.setItem('wb_legacy', '1'); return true; }
+    if (q === '0') { localStorage.removeItem('wb_legacy'); return false; }
+    return localStorage.getItem('wb_legacy') === '1';
+  } catch (e) { return false; }
+})();
+// 新导航：每组 1 个视图 → 一级菜单即页面
+const WB_GROUPS_NEW = [
+  { id: 'decide',  label: '🎯 决策', items: ['advisor'] },
+  { id: 'watch',   label: '📡 看盘', items: ['watch'] },
+  { id: 'account', label: '💼 账户', items: ['account'] },
+  { id: 'review',  label: '🛡️ 复盘', items: ['review'] },
 ];
+// 旧导航（legacy 模式）
+const WB_GROUPS_OLD = [
+  { id: 'lwatch',    label: '📡 实时看盘(旧)',   items: ['market', 'sector', 'zt', 'sprite', 'screen'] },
+  { id: 'ldecide',   label: '🎯 决策候选(旧)',   items: ['advisor', 'reports', 'dragon', 'theme', 'bottom'] },
+  { id: 'lposition', label: '💼 持仓账户(旧)',   items: ['portfolio', 'pwatch'] },
+  { id: 'lreview',   label: '🛡️ 复盘规则(旧)',   items: ['review', 'mind'] },
+  { id: 'lbg',       label: '🌐 背景参考(旧)',   items: ['gjd', 'linkage'] },
+];
+const WB_GROUPS = WB_LEGACY ? WB_GROUPS_OLD : WB_GROUPS_NEW;
+// 旧视图 → 新页面（新模式下点旧入口自动跳到对应页面）
+const WB_HOST_OF = {
+  market: 'watch', sector: 'watch', zt: 'watch', sprite: 'watch', screen: 'watch',
+  dragon: 'advisor', theme: 'advisor', bottom: 'advisor', reports: 'advisor',
+  portfolio: 'account', pwatch: 'account', watchlist: 'account',
+  mind: 'review', gjd: 'review', linkage: 'review',
+};
 // 每个视图的一句话功能说明 + 身份角色（消除「重复项」观感，看清一二级归属）
 const NAV_DESC = {
+  watch:     { d: '指数宽度+板块资金+涨停结构+异动+精灵，一屏看完', role: '主界面' },
+  account:   { d: '模拟盘卖点盯盘 · 真实持仓 · 自选', role: '账户' },
+  advisor:   { d: '今天买什么：实时报告+尾盘抢筹+三时段建议', role: '产出' },
+  review:    { d: '明日闸门 · 复盘台账 · 情绪周期 · 报告归档', role: '规则' },
   market:    { d: '指数/涨跌家数总览', role: '背景' },
   sector:    { d: '行业板块资金流向', role: '背景' },
   zt:        { d: '涨停/炸板池', role: '背景' },
   sprite:    { d: '实时异动事件流(L2)', role: '看盘' },
   screen:    { d: '涨幅/涨速/大单榜', role: '看盘' },
-  advisor:   { d: '五时段买卖建议', role: '产出' },
   reports:   { d: '每日4段报告归档', role: '产出' },
   dragon:    { d: '连板高度龙头', role: '候选' },
   theme:     { d: '题材抢筹成员', role: '候选' },
   bottom:    { d: '低位底部放量', role: '候选' },
   portfolio: { d: '真实持仓·增删/资金', role: '账户' },
   pwatch:    { d: '卖点信号监控', role: '账户' },
-  review:    { d: '每日复盘+次日闸门', role: '规则' },
   mind:      { d: '情绪阶段·操盘纪律', role: '规则' },
   gjd:       { d: '国家队ETF资金面', role: '背景' },
   linkage:   { d: '跨市场联动观察', role: '背景' },
 };
+// 当前页面判定（替代原来「section 是否 hidden」的判断，面板被搬走后仍然成立）
+function _viewOn() {
+  const cur = (typeof _ashSection === 'string') ? _ashSection : 'advisor';
+  for (let i = 0; i < arguments.length; i++) if (arguments[i] === cur) return true;
+  return false;
+}
+// 把旧 section 下的面板搬进新页面的容器（只搬 DOM 节点，id/事件/渲染逻辑全部保留）
+function wbRelocate() {
+  if (WB_LEGACY) {
+    // legacy = 重构前布局：新模式的两个折叠容器在旧布局里是空的，直接隐藏避免误导
+    ['d-src-box', 'r-more-box'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    });
+    return;
+  }
+  const sec = n => document.querySelector('.wb-section[data-section="' + n + '"]');
+  const moveAll = (from, toSel) => {
+    const s = sec(from), to = document.querySelector(toSel);
+    if (!s || !to) return;
+    [...s.querySelectorAll(':scope > .panel')].forEach(p => to.appendChild(p));
+  };
+  // 看盘页
+  moveAll('market', '#w-top');
+  moveAll('sector', '#w-left');
+  moveAll('zt',     '#w-mid');
+  moveAll('screen', '#w-right');
+  moveAll('sprite', '#w-right');
+  // 决策页：实时报告置顶；供票源进折叠区
+  const rep = sec('reports');
+  if (rep) {
+    const live = rep.querySelector('#live-report');
+    const livePanel = live && live.closest('.panel');
+    const dLive = document.querySelector('#d-live');
+    if (livePanel && dLive) dLive.appendChild(livePanel);
+  }
+  moveAll('bottom', '#d-src');
+  moveAll('theme',  '#d-src');
+  moveAll('dragon', '#d-src');
+  // 账户页
+  moveAll('pwatch',    '#a-body');
+  moveAll('portfolio', '#a-body');
+  moveAll('watchlist', '#a-body');
+  // 复盘页：情绪周期/防守三维 + 国家队ETF + 报告归档
+  moveAll('mind', '#r-more');
+  moveAll('gjd',  '#r-more');
+  if (rep) [...rep.querySelectorAll(':scope > .panel')].forEach(p => {
+    const rMore = document.querySelector('#r-more');
+    if (rMore) rMore.appendChild(p);
+  });
+  // 看盘页：大盘速览里的「迷你涨速列表」与下方板块涨幅榜完全重复，新模式隐藏（legacy 保留）
+  const mini = document.getElementById('mini-speed');
+  if (mini) mini.style.display = 'none';
+  // 复盘页：建议台账（127 条历史待办的噪音墙）挪到页面最后，默认只看「待评估」
+  const sug = document.getElementById('sug-panel');
+  const rBox = document.getElementById('r-more-box');
+  if (sug && rBox && sug.parentElement) rBox.parentElement.insertBefore(sug, rBox);
+  try {
+    const st = document.getElementById('sug-filter-status');
+    if (st) {
+      const saved = localStorage.getItem('wb_sug_status');
+      st.value = saved !== null ? saved : 'pending';
+      st.addEventListener('change', () => { try { localStorage.setItem('wb_sug_status', st.value); } catch (e) {} });
+    }
+  } catch (e) {}
+  // 联动观察保留在旧 section（新模式隐藏，legacy 可看）
+}
+// 供票源折叠区：展开时才拉数据（默认收起，决策页保持轻）
+(function () {
+  // 复盘页折叠区（情绪周期/国家队ETF/报告归档）：展开才加载
+  const rMore = document.getElementById('r-more-box');
+  if (rMore) {
+    let rLoaded = false;
+    const loadMore = () => {
+      if (rLoaded) return;
+      rLoaded = true;
+      try { loadMind(); loadGJD(false); loadReports(); } catch (e) {}
+    };
+    rMore.addEventListener('toggle', () => { if (rMore.open) loadMore(); });
+    if (rMore.open) loadMore();
+  }
+  const box = document.getElementById('d-src-box');
+  if (!box) return;
+  let loaded = false;
+  box.addEventListener('toggle', () => {
+    if (!box.open || loaded) return;
+    loaded = true;
+    try { loadBottomSurge(); loadBoardOrders(); loadThemeArb(true); loadDragon(); } catch (e) {}
+  });
+})();
+
 let _curGroup = 'decide';
 const _openGroups = new Set(['decide']);
 function wbGroupOf(name) {
   const g = WB_GROUPS.find(x => x.items.indexOf(name) >= 0);
-  return g ? g.id : 'decision';
+  return g ? g.id : 'decide';
 }
+// 新模式只显示 4 个一级组；legacy 模式显示 5 个旧组
+(function () {
+  const show = id => { const el = document.getElementById(id); if (el) el.hidden = false; };
+  if (WB_LEGACY) {
+    ['wb-group-legacy', 'wb-group-legacy2', 'wb-group-legacy3', 'wb-group-legacy4', 'wb-group-legacy5']
+      .forEach(show);
+  }
+  const tg = document.getElementById('wb-legacy-toggle');
+  if (tg) {
+    tg.textContent = WB_LEGACY ? '↩️ 回到 4 页新布局' : '🗄️ 显示全部旧面板';
+    tg.addEventListener('click', ev => {
+      ev.preventDefault();
+      try {
+        if (WB_LEGACY) localStorage.removeItem('wb_legacy'); else localStorage.setItem('wb_legacy', '1');
+      } catch (e) {}
+      location.replace(location.pathname + '?legacy=' + (WB_LEGACY ? '0' : '1') + '&v=' + Date.now());
+    });
+  }
+})();
 function renderNavTree(activeName) {
   const src = $('wb-nav-source');
   if (!src) return;
@@ -6286,14 +6539,31 @@ function renderNavTree(activeName) {
         box.appendChild(it);
       }
     });
-    const open = _openGroups.has(g.id);
-    box.hidden = !open;
+    const single = g.items.length === 1;
     const head = document.querySelector('.wb-group-item[data-group="' + g.id + '"]');
+    if (head && head.parentElement) head.parentElement.classList.toggle('single', single);
+    const open = single ? false : _openGroups.has(g.id);
+    box.hidden = !open;
     if (head) {
       head.classList.toggle('open', open);
       head.classList.toggle('active', !isPinned && g.items.indexOf(active) >= 0);
     }
   });
+  // 未被任何组认领的旧视图 → 「🗄️ 旧面板」组（新模式），legacy 模式留在隐藏源里不动
+  if (!WB_LEGACY) {
+    const moreBox = document.querySelector('.wb-submenu[data-sub="more"]');
+    if (moreBox) {
+      const claimed = new Set(WB_GROUPS.flatMap(g => g.items));
+      [...src.querySelectorAll('.wb-nav-item[data-section]')].forEach(it => {
+        if (!claimed.has(it.dataset.section)) {
+          it.classList.add('as-submenu');
+          moreBox.appendChild(it);
+        }
+      });
+      const moreGrp = document.getElementById('wb-group-more');
+      if (moreGrp) moreGrp.hidden = moreBox.children.length === 0;
+    }
+  }
   document.querySelectorAll('.wb-nav-item[data-section]').forEach(i =>
     i.classList.toggle('active', i.dataset.section === active));
   _curGroup = wbGroupOf(active);
@@ -6330,6 +6600,8 @@ document.querySelectorAll('.wb-group-item').forEach(el => {
 
 // ================= 侧栏切换 =================
 function switchSection(name) {
+  // 2026-12-08 重构：新模式下旧视图名自动跳到它所属的页面
+  if (!WB_LEGACY && WB_HOST_OF[name]) name = WB_HOST_OF[name];
   // 自动展开目标视图所属的一级组，并同步树形菜单与面包屑
   _ashSection = name;                       // 记住当前 A股视图，切市场再切回时恢复
   if (name !== 'watchlist') _openGroups.add(wbGroupOf(name));
@@ -6343,7 +6615,14 @@ function switchSection(name) {
     const top = target.getBoundingClientRect().top + window.scrollY - offset;
     window.scrollTo({ top: Math.max(top, 0), behavior: 'smooth' });
   }
-  if (name === 'advisor') loadAdvisor();
+  if (name === 'advisor') { loadAdvisor(); try { loadLiveReport(); } catch (e) {} }
+  else if (name === 'watch') { pollDashboard(); try { _spUnread = 0; spBadge(); loadSprite(true); loadFirstboardSetup(); } catch (e) {} }
+  else if (name === 'account') { loadPositionWatch(true); loadPortfolio(); loadWatchlist(); }
+  else if (name === 'review') {
+    loadReviewMode(); loadDailyReview(); loadGateHealth(); loadSuggestions();
+    // 新模式下情绪周期/国家队ETF/报告归档在折叠区里，展开时才加载（wbRelocate 里绑的 toggle）
+    if (WB_LEGACY) { try { loadMind(); loadGJD(false); loadReports(); } catch (e) {} }
+  }
   else if (name === 'portfolio') loadPortfolio();
   else if (name === 'dragon') loadDragon();
   else if (name === 'bottom') { loadBottomSurge(); loadBoardOrders(); loadGenzhuangScan(); loadResonance(); }
@@ -6352,7 +6631,6 @@ function switchSection(name) {
   else if (name === 'sprite') { _spUnread = 0; spBadge(); loadSprite(true); }
   else if (name === 'zt') { pollDashboard(); loadFirstboardSetup(); }
   else if (name === 'gjd') loadGJD(false);
-  else if (name === 'review') { loadReviewMode(); loadDailyReview(); loadGateHealth(); loadSuggestions(); }
   else if (name === 'mind') loadMind();
   else if (name === 'watchlist') loadWatchlist();
   else if (name === 'reports') loadReports();
@@ -6513,7 +6791,7 @@ function setMarket(mk) {
     if (mood) mood.style.display = '';
     $('wb-subtabs').hidden = false;
     renderNavTree(_ashSection);
-    $('wb-mk-tip').textContent = 'A股 6 组 · 17 视图 · 多市场行情参考';
+    $('wb-mk-tip').textContent = 'A股 4 页（决策/看盘/账户/复盘）· 多市场仅作参考';
   } else {
     ashNav.hidden = true; mkNav.hidden = false; if (mood) mood.style.display = 'none';
     $('wb-subtabs').hidden = true;
@@ -7041,16 +7319,20 @@ document.querySelectorAll('#wb-mk-seg button').forEach(b =>
 
 // ================= 初始化 + 轮询 =================
 // 2026-11-05：按当前 A股视图恢复一级分组与子标签栏（非 A股市场时由 setMarket 隐藏）
+// 2026-12-08 重构：先把旧面板搬进 4 个新页面，再渲染导航与首屏数据
+try { wbRelocate(); } catch (e) { console.warn('[wb] relocate 失败', e); }
 if (curMk === 'ash') renderNavTree(_ashSection);
+// 深链：/workbench?view=watch|advisor|account|review 直接落到指定页面
+try {
+  const _v = new URLSearchParams(location.search).get('view');
+  if (_v && _v !== _ashSection) switchSection(_v);
+} catch (e) {}
 pollDashboard();
 loadFirstboardSetup();            // ADR-0053 首板蓄势雷达：启动预热（API 缓存 5min）
-setTimeout(() => loadGenzhuangScan(), 1500);  // ADR-0054 跟庄建仓：延迟预热（扫描约8s，不阻塞首屏）
-setTimeout(() => loadResonance(), 2500);     // ADR-0055 交叉共振：延迟预热（API走缓存，秒回）
-loadPortfolio();
 loadAdvisor();
-loadDragon();
-loadDailyReview();
-loadLinkage();                    // M4 联动观察（启动即拉一次，便于点击时数据已就绪）
+loadLiveReport();                 // 决策页首屏：实时报告 + 尾盘抢筹
+// 供票源（跟庄/共振/底部放量/题材/龙头）改为「展开才加载」，不再开机全量预热
+// 联动观察 / 持仓 / 复盘 等：只有进入对应页面才拉（见 switchSection）
 // 2026-10-19：闸门健康度 + 建议待办数 —— 启动即拉一次，让侧栏 badge 无需点开复盘区也能看到积压
 (function () {
   loadGateHealth();
@@ -7079,17 +7361,18 @@ loadLinkage();                    // M4 联动观察（启动即拉一次，便�
 loadTodayStatus();
 updateWatchlistCount();          // 置顶「我的自选」数量
 setInterval(() => { loadTodayStatus(); pollReportUnread(); }, 60000);
-setInterval(loadLinkage, 30000);  // M4 联动观察（每 30s 刷新，A 股开盘前 09:00-09:25 重点参考）
-setInterval(pollDashboard, 5000);
-setInterval(loadPortfolio, 10000);
-setInterval(loadAdvisor, 30000);
-setInterval(loadDragon, 20000);
-setInterval(loadThemeArb, 20000);   // 题材套利（隐藏时自动低频保鲜）
-loadThemeArb(true);                 // 启动即拉一次（侧栏徽标计数）
+// 2026-12-08 重构：轮询按当前页面收敛 —— 不在看的页面不再打接口
+setInterval(() => { if (WB_LEGACY && _viewOn('linkage')) loadLinkage(); }, 30000);
+setInterval(() => { if (_viewOn('watch', 'market', 'sector', 'zt', 'screen')) pollDashboard(); }, 5000);
+setInterval(() => { if (_viewOn('account', 'portfolio')) loadPortfolio(); }, 10000);
+setInterval(() => { if (_viewOn('advisor')) loadAdvisor(); }, 30000);
+setInterval(() => { if (WB_LEGACY && _viewOn('dragon')) loadDragon(); }, 20000);
+setInterval(() => { if (WB_LEGACY && _viewOn('theme')) loadThemeArb(); }, 20000);
+loadThemeArb(true);                 // 启动即拉一次（侧栏徽标计数；供票源展开时会再刷）
 spInit();                           // M7 短线精灵：偏好开关 + 行点击委托（弹窗轮询已在上面 setInterval）
 loadSprite(true);                   // 启动即拉一次（首次会用 localStorage 游标避免重弹历史）
 loadPositionWatch(true);            // M9 持仓盯盘：启动即拉一次（同样用 localStorage 游标）
-setInterval(loadDailyReview, 300000);
+setInterval(() => { if (_viewOn('review')) loadDailyReview(); }, 300000);
 
 // ================= 构建戳检测（ADR-0023 防 WorkBuddy 内置浏览器快照陈旧） =================
 let _buildIdSeen = (document.getElementById('build-tag')?.textContent || '').replace(/^build\s*/, '').trim() || null;

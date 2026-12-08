@@ -36,6 +36,12 @@ _SNAP_CACHE = {"ts": 0.0, "rows": None}
 _SNAP_TTL = 45.0
 _BATCH = 300
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
+# 2026-12-08：单 host 会被远端限流/断连（实测 push2 全量扫描后整段 000），
+# 轮换多个 host + 失败回落磁盘快照，避免「板块/实时报告/尾盘抢筹」整片空白。
+_HOSTS = ("push2.eastmoney.com", "82.push2.eastmoney.com", "7.push2.eastmoney.com",
+          "push2delay.eastmoney.com")
+_DISK_CACHE = os.path.join(_HERE, "data", ".em_snapshot_last.json")
+_SNAP_META = {"source": "none", "asof": 0.0, "stale": False}
 
 TAIL_ALPHA_SOURCE = "尾盘抢筹"
 TAIL_ALPHA_BONUS = 25.0     # 尾盘抢筹源在操作池里的排序补偿
@@ -59,8 +65,35 @@ def _load_a_codes():
         return []
 
 
+def snapshot_meta():
+    """最近一次快照的来源与时点：{'source': em|disk|none, 'asof': ts, 'stale': bool}。
+    工作台用它提示「数据滞后」，避免把磁盘旧快照当成实时。"""
+    return dict(_SNAP_META)
+
+
+def _save_disk(rows, ts):
+    try:
+        os.makedirs(os.path.dirname(_DISK_CACHE), exist_ok=True)
+        with open(_DISK_CACHE, "w", encoding="utf-8") as f:
+            json.dump({"ts": ts, "rows": rows}, f, ensure_ascii=False)
+    except Exception as e:
+        print(f"[WARN] 快照落盘失败: {type(e).__name__}: {e}")
+
+
+def _load_disk():
+    try:
+        with open(_DISK_CACHE, "r", encoding="utf-8") as f:
+            d = json.load(f) or {}
+        rows = d.get("rows") or []
+        return rows, float(d.get("ts") or 0.0)
+    except Exception:
+        return [], 0.0
+
+
 def scan_market_snapshot(force=False):
-    """全市场实时快照（45 秒缓存）。取数失败返回 []，绝不抛异常。"""
+    """全市场实时快照（45 秒缓存）。取数失败返回 []，绝不抛异常。
+
+    2026-12-08：多 host 轮换 + 失败回落磁盘快照（标记 stale），不再整片返回空。"""
     now = time.time()
     if not force and _SNAP_CACHE["rows"] is not None and now - _SNAP_CACHE["ts"] < _SNAP_TTL:
         return _SNAP_CACHE["rows"]
@@ -70,17 +103,24 @@ def scan_market_snapshot(force=False):
     raw = []
     for i in range(0, len(codes), _BATCH):
         secids = ",".join(_em_secid(c) for c in codes[i:i + _BATCH])
-        url = ("https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2"
-               "&fields=f2,f3,f6,f8,f10,f12,f14,f22,f62,f100,f184&secids=" + secids)
-        for attempt in range(2):
+        query = ("/api/qt/ulist.np/get?fltt=2"
+                 "&fields=f2,f3,f6,f8,f10,f12,f14,f22,f62,f100,f184&secids=" + secids)
+        got = False
+        for attempt in range(len(_HOSTS)):
+            host = _HOSTS[(i // _BATCH + attempt) % len(_HOSTS)]
             try:
-                r = requests.get(url, headers=_HEADERS, timeout=8)
-                raw.extend((r.json().get("data") or {}).get("diff") or [])
-                break
+                r = requests.get("https://" + host + query, headers=_HEADERS, timeout=8)
+                diff = (r.json().get("data") or {}).get("diff") or []
+                if diff:
+                    raw.extend(diff)
+                    got = True
+                    break
             except Exception as e:
-                if attempt:
+                if attempt == len(_HOSTS) - 1:
                     print(f"[WARN] 静默异常已显式化 @scan_market(批次{i // _BATCH}): "
                           f"{type(e).__name__}: {e}")
+        if not got:
+            continue
 
     def _num(v, d=0.0):
         return float(v) if isinstance(v, (int, float)) else d
@@ -100,7 +140,18 @@ def scan_market_snapshot(force=False):
         })
     if rows:
         _SNAP_CACHE.update({"ts": now, "rows": rows})
-    return rows
+        _SNAP_META.update({"source": "em", "asof": now, "stale": False})
+        _save_disk(rows, now)
+        return rows
+    # 东财整段不可用：回落磁盘快照（最多 6 小时），并标记 stale 供 UI 提示
+    disk_rows, disk_ts = _load_disk()
+    if disk_rows and now - disk_ts < 6 * 3600:
+        _SNAP_CACHE.update({"ts": now, "rows": disk_rows})
+        _SNAP_META.update({"source": "disk", "asof": disk_ts, "stale": True})
+        print(f"[WARN] 东财快照不可用，回落磁盘快照（滞后 {int((now - disk_ts) / 60)} 分钟）")
+        return disk_rows
+    _SNAP_META.update({"source": "none", "asof": 0.0, "stale": True})
+    return []
 
 
 def sector_board(snapshot=None, exclude=None):

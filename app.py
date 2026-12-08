@@ -767,6 +767,11 @@ def _build_zt_theme_groups(md_snap, brank_snap):
 def api_dashboard():
     snap = md.snapshot()
     try:
+        import em_snapshot
+        snap["sectors_meta"] = em_snapshot.snapshot_meta()
+    except Exception:
+        snap["sectors_meta"] = {"source": "none", "asof": 0, "stale": True}
+    try:
         brank_snap = brank.snapshot()
         groups_ind = _build_zt_board_groups(snap, brank_snap)
         groups_theme = _build_zt_theme_groups(snap, brank_snap)
@@ -860,6 +865,18 @@ def api_report_live():
     except Exception as e:
         return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}"}), 500
 
+    try:
+        _meta = em_snapshot.snapshot_meta()
+    except Exception:
+        _meta = {"source": "none", "asof": 0, "stale": True}
+    stale_note = ""
+    if _meta.get("stale") and _meta.get("asof"):
+        _lag = int((time.time() - float(_meta["asof"])) / 60)
+        stale_note = (f"<div class='nl-stale'>⚠️ 东财实时接口当前不可用（限流/断连），"
+                      f"以下为 {_lag} 分钟前的磁盘快照，仅供参考。</div>")
+    elif _meta.get("stale"):
+        stale_note = "<div class='nl-stale'>⚠️ 东财实时接口当前不可用，暂无快照可展示。</div>"
+
     b = snap.get("breadth") or {}
     up, down, flat = b.get("up") or 0, b.get("down") or 0, b.get("flat") or 0
     zt, zb, dt = snap.get("zt_count") or 0, snap.get("zb_count") or 0, snap.get("dt_count") or 0
@@ -889,6 +906,7 @@ def api_report_live():
 
     html = f"""
 <div class="nl-wrap">
+  {stale_note}
   <div class="nl-hd">数据时点 <b>{snap.get('time','--')}</b> · 东财全市场实时口径 · 30 秒刷新
     <span class="dim">（取代定时报告：不再等固定时点，盘中随时看）</span></div>
   <div class="nl-cards">

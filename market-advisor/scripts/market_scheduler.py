@@ -727,6 +727,52 @@ def _entry_in_hot(entry, hot_themes):
     plates = entry.get("plates") or []
     return any(p in (hot_themes or []) for p in plates)
 
+_NAME_FIX_CACHE = {}
+
+
+def _fix_stock_name(name, symbol):
+    """名称缺失、或名称被写成纯代码时，用东财实时快照补全真实名称。
+    背景（2026-12-08）：底部放量/自选等源只带 code 不带 name，导致确认台和报告
+    里出现「688795」而不是「摩尔线程-U」，用户无法一眼认出标的。"""
+    code = str(symbol or "").split(".")[0].strip()
+    _n = str(name or "").strip()
+    if _n and _n != code and not _n.isdigit():
+        return _n
+    if len(code) != 6:
+        return _n
+    if code in _NAME_FIX_CACHE:
+        return _NAME_FIX_CACHE[code]
+    try:
+        for _r in (scan_market_snapshot() or []):
+            if _r.get("symbol") == code and _r.get("name"):
+                _NAME_FIX_CACHE[code] = _r["name"]
+                return _r["name"]
+    except Exception as e:
+        print(f"[WARN] 名称补全(快照)失败 {code}: {e}")
+    try:
+        _secid = ("1." if code.startswith(("6", "5", "9")) else "0.") + code
+        _j = requests.get("https://push2.eastmoney.com/api/qt/ulist.np/get",
+                          params={"fltt": 2, "fields": "f12,f14", "secids": _secid}, timeout=5).json()
+        _d = (_j.get("data") or {}).get("diff") or []
+        if _d and _d[0].get("f14"):
+            _NAME_FIX_CACHE[code] = _d[0]["f14"]
+            return _d[0]["f14"]
+    except Exception as e:
+        print(f"[WARN] 名称补全(东财单查)失败 {code}: {e}")
+    try:
+        # 腾讯兜底：东财 ulist 偶发 RemoteDisconnected/空包时仍能拿到名称
+        _p = ("sh" if code.startswith(("6", "5", "9")) else "sz") + code
+        _t = requests.get(f"http://qt.gtimg.cn/q={_p}", timeout=5)
+        _t.encoding = "gbk"
+        _seg = (_t.text.split('"')[1] if '"' in _t.text else "").split("~")
+        if len(_seg) > 1 and _seg[1]:
+            _NAME_FIX_CACHE[code] = _seg[1]
+            return _seg[1]
+    except Exception as e:
+        print(f"[WARN] 名称补全(腾讯)失败 {code}: {e}")
+    return _n
+
+
 def build_operation_pool(contribs, prev_pool, today_str):
     """归集当日各模块候选，与历史池合并(更新连板进度/共识/信号)，返回 entries(dict)。
     2026-09-28：历史池先经 _canon_merge_pool 归一键并合并同股双条目。"""
@@ -746,12 +792,12 @@ def build_operation_pool(contribs, prev_pool, today_str):
             if c.get("plates"):
                 e["plates"] = sorted(set(e.get("plates", []) + c["plates"]))
             e["last_seen"] = today_str
-            e["name"] = c.get("name") or e.get("name", "")
+            e["name"] = _fix_stock_name(c.get("name") or e.get("name", ""), sym)
             e["thesis"] = _merge_thesis(e.get("thesis", ""), c["source"], c.get("thesis", ""))
         else:
             entries[sym] = {
                 "symbol": sym,
-                "name": c.get("name", ""),
+                "name": _fix_stock_name(c.get("name", ""), sym),
                 "sources": [c["source"]],
                 "signal": float(c.get("signal", 0)),
                 "board_days": c.get("board_days", 1),
@@ -2499,7 +2545,7 @@ def write_pending_buy_confirm(session, intents):
         _sh = int(it.get("buy_shares") or 0)
         _sym = it.get("symbol", "")
         items.append({
-            "name": it.get("name", ""),
+            "name": _fix_stock_name(it.get("name", ""), _sym),
             "symbol": _sym,
             "session": session,    # 09:25 早盘打板排单 / 13:40 午后强势 / 14:40 尾盘龙首阴，确认台据此区分显示
             "suggest_price": float(it.get("price") or 0),
@@ -2914,7 +2960,17 @@ def run_pending_confirmations():
 def _spawn_deadline_confirm():
     """挂起一个 detached 子进程，等到 15:00 后自动按确认结果写库（买+卖）。
     当日只挂一次：用日期锁文件去重，避免 09:25/10:40/13:40/14:40 各挂一个
-    造成四个进程同时抢着处理同一批待确认单。"""
+    造成四个进程同时抢着处理同一批待确认单。
+
+    【2026-12-08 修】已过 15:00 才生成确认单时不要立刻自动消费：
+    子进程里 `_wait_until_deadline` 遇到已过时点会立即返回，导致刚写出的确认单
+    在同一秒被改名成 `.confirmed.json`（actual 全 0 → 视为未买入），
+    用户在工作台「待确认」里什么都看不到（今日实测：15:19 派单 2 只，确认台 0 项）。
+    收盘后才跑的报告本来就该留单给人补确认，所以这里直接跳过自动确认。
+    """
+    if datetime.now() >= datetime.now().replace(hour=15, minute=0, second=0, microsecond=0):
+        print("[Pending] 当前已过 15:00，跳过自动确认：确认单保留为待确认，等人工处理。")
+        return False
     lock = os.path.join(REPORTS_DIR, ".confirm_spawned_%s" % datetime.now().strftime('%Y%m%d'))
     if os.path.exists(lock):
         return False
@@ -5749,6 +5805,29 @@ def build_account_review():
     return "\n".join(lines) + "\n"
 
 
+def _slim_report(lines):
+    """【2026-12-08】报告精简：空仓且无平仓记录时，把【一】【二】【三】三个账户看板压成一行。
+
+    用户原话：「报告 70% 都是重复数据」。空仓日这三节全是「无持仓 / 净值 50 万 / 暂无平仓」，
+    与旁系情报、中线产业池、九的候选块反复重复。有持仓或成交后自动恢复完整看板，不删逻辑。
+    """
+    try:
+        text = "\n".join(lines)
+        if "当前无活跃持仓标的" not in text or "暂无平仓历史交易记录" not in text:
+            return lines
+        start = next(i for i, l in enumerate(lines) if l.startswith("【一、 50万固额账户"))
+        end = next(i for i, l in enumerate(lines) if "【旁系情报" in l)
+        compact = ["【账户】空仓 · 无平仓记录（有持仓或成交后自动展开明细）"]
+        for kw in ("账户总净值", "账户累计盈亏"):
+            hit = next((l for l in lines[start:end] if kw in l), None)
+            if hit:
+                compact.append("  • " + hit.strip().lstrip("• ").strip())
+        return lines[:start] + compact + lines[end:]
+    except Exception as e:
+        print(f"[WARN] 静默异常已显式化 @_slim_report: {type(e).__name__}: {e}")
+        return lines
+
+
 def generate_report(stage):
     today_str = datetime.now().strftime('%Y-%m-%d')
     now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -6628,14 +6707,24 @@ def generate_report(stage):
         if _res:
             _res_txt = ", ".join("%s(%s)×%d" % (n, s, len(ss)) for s, n, ss in _res)
             lines.append(f"  🔥 今日真实共振核心股(≥2买入时段重合): {_res_txt}")
-        lines.append("  • 池中全量标的(共识源 / 连板进度 / 状态)：")
-        for sym, e in sorted(_op_pool.items(), key=lambda kv: kv[1].get('signal', 0), reverse=True):
+        _pool_sorted = sorted(_op_pool.items(), key=lambda kv: kv[1].get('signal', 0), reverse=True)
+        # 【2026-12-08】报告精简：原来把全池 300 只全列出来，占整份报告 60% 篇幅且与【七】重复。
+        # 现在只列信号最强的 12 只 + 一句来源分布，全量仍在 operation_pool.json 里可查。
+        _pool_show = _pool_sorted[:12]
+        lines.append(f"  • 池中重点标的 Top {len(_pool_show)}（按信号，共 {len(_pool_sorted)} 只；全量见 operation_pool.json）：")
+        for sym, e in _pool_show:
             _bd = e.get('board_days')
             _bd_txt = "—" if _bd is None else _bd
             lines.append(f"    - {e.get('name','?')} ({sym}) | 板数 {_bd_txt} | 源: {','.join(e.get('sources',[]))} | {e.get('status','tracking')}")
+        if len(_pool_sorted) > len(_pool_show):
+            _src_cnt = Counter(s for _e in _pool_sorted for s in _e.get('sources', []))
+            lines.append("    · 其余 %d 只已入池，来源分布：%s" % (
+                len(_pool_sorted) - len(_pool_show),
+                "、".join(f"{k}×{v}" for k, v in _src_cnt.most_common(6))))
     else:
         lines.append("  • 操作池为空，暂无候选。")
 
+    lines = _slim_report(lines)
     full_report = "\n".join(lines)
     print(full_report)
 

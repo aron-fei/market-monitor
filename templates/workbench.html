@@ -1345,6 +1345,12 @@
   .zt-block.on { display: block; }
   .zt-block > .panel { border: none; box-shadow: none; margin: 0; }
   .zt-block > .fb-v2 { margin-top: 0; }
+  /* 首板蓄势雷达：46% 宽象限里「主块 + 4 个指标卡」一行放不下（最右被裁）→ 指标卡改 2×2 网格 */
+  .wb-new .fb-pick { gap: 10px; }
+  .wb-new .fb-pick-main { flex: 0 0 200px; }
+  .wb-new .fb-pick-dims { flex: 1 1 0; min-width: 0; display: grid;
+                          grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .wb-new .fb-dim { min-width: 0; }
   .zt-block .fb-v2-hd { flex-wrap: wrap; row-gap: 4px; }
   .zt-block .fb-v2-ctrl { flex: 0 0 auto; }
   .zt-block .fb-v2-ctrl .mini-btn { flex: 0 0 auto; }

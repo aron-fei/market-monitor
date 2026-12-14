@@ -1,0 +1,8 @@
+{
+  "_readme": "集合竞价盯盘清单。seat_fund=当日收盘封单额（元），prev_amt=当日成交额（元），boards=连板数。脚本用这两个数算竞价量比。",
+  "date": "2026-12-14",
+  "stocks": [
+    {"code": "600797", "name": "浙大网新", "seat_fund": 896372059, "prev_amt": 157960583, "boards": 3},
+    {"code": "002432", "name": "九安医疗", "seat_fund": 401371361, "prev_amt": 407217717, "boards": 2}
+  ]
+}

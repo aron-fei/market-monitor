@@ -15,6 +15,7 @@
 #           节假日不判断，靠闸门里的「今日休市」逻辑自然跳过。
 # ----------------------------------------------------------------------------
 com.marketadvisor.patrol0910	slot	09:10	run_patrol.sh	-	-
+com.marketadvisor.auction0914	slot	09:14	run_auction.sh	-	-
 com.marketadvisor.slot0925	slot	09:25	run_slot.sh	09:25	-
 com.marketadvisor.slot1040	slot	10:40	run_slot.sh	10:40	-
 com.marketadvisor.slot1140	slot	11:40	run_slot.sh	11:40	-

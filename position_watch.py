@@ -53,6 +53,28 @@ BASE_DIR = Path(__file__).resolve().parent
 # 与 bottom_surge 复用同一套已实测的取数与符号解析，避免第二套实现漂移
 from bottom_surge import _num, _qt_symbol, _session, _vol_shou, daily_k
 
+# 【2026-12-09】打板仓保护（与 market_scheduler.decide_exit 同口径）：
+# 昨日涨停 / 09:25·13:40 打板通道买入的仓，低开磨底属常态，不按「贴日内低点」「跌破均价」砍掉；
+# 硬止损（-5%）仍然生效。起因：中国长城 12-08 低开被提示清仓，12-09 涨停。
+_PREV_ZT_CACHE = {"day": "", "codes": set()}
+
+
+def _prev_zt_codes():
+    """昨日涨停代码集合（6 位）。读 data/prev_zt.json，失败 fail-open 返回空集。"""
+    today = datetime.now().strftime("%Y-%m-%d")
+    if _PREV_ZT_CACHE["day"] == today:
+        return _PREV_ZT_CACHE["codes"]
+    codes = set()
+    try:
+        path = Path(config.BASE_DIR) / "data" / "prev_zt.json"
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        codes = {str(c)[:6] for c in (d.get("codes") or [])}
+    except Exception as e:
+        log_util.quiet_warn("[pw] 昨日涨停读取失败（按非打板仓处理）: %s" % e)
+    _PREV_ZT_CACHE.update({"day": today, "codes": codes})
+    return codes
+
 _S = _session()
 
 
@@ -410,6 +432,7 @@ class PositionWatch:
         trend = g("trend")
         pos60 = g("pos60")
         mkt_temp = g("mkt_temp")
+        board_pos = bool(g("board_pos"))     # 打板仓（昨日涨停 / 打板通道买入）
 
         stop = float(_cfg("PW_STOP_PCT", -5.0))
         weak = float(_cfg("PW_WEAK_PCT", -2.0))
@@ -440,6 +463,9 @@ class PositionWatch:
 
         if (day_pos is not None and day_pos <= low_pos and pct is not None and pct < 0
                 and below_avg):
+            if board_pos and pct > stop:
+                return "HOLD_TIGHT", (f"打板仓低开磨底（{pct:+.2f}%，日内位置 "
+                                      f"{day_pos*100:.0f}%），不按日内低点砍；跌破 {stop:.0f}% 或站不回均价再走")
             return "SELL_ALL", f"贴日内低点（位置 {day_pos*100:.0f}%）且价低于均价，主动卖压占优，全清"
 
         # ---------- 三、减半 ----------
@@ -450,6 +476,9 @@ class PositionWatch:
             return "SELL_HALF", f"当日 {pct:+.2f}% 弱势且 5 分钟资金净流出，先减半防守"
 
         if below_avg and pct is not None and pct < 0:
+            if board_pos and pct > stop:
+                return "HOLD_TIGHT", (f"打板仓在均价 {avg:.2f} 下方属低开常态（{pct:+.2f}%），"
+                                      f"先看能否站回；跌破 {stop:.0f}% 再清")
             return "SELL_HALF", f"跌破均价 {avg:.2f} 且当日 {pct:+.2f}%，弱于当日成本线，减半"
 
         # ---------- 四、强势但需盯 ----------
@@ -575,11 +604,13 @@ class PositionWatch:
             if locked:
                 action, reason = "HOLD", f"T+1 锁仓中（{h['buy_date']} {h['buy_session']} 买入），今日不可卖"
             else:
+                _is_board_pos = (str(h.get("buy_session")) in ("09:25", "13:40")
+                                 or str(code)[:6] in _prev_zt_codes())
                 action, reason = self.decide_watch({
                     "pct": q["pct"], "sp60": sp60, "sp180": sp180,
                     "flow": flow, "price": price, "avg": avg, "day_pos": day_pos,
                     "pnl_pct": pnl_pct, "trend": trend, "pos60": pos60,
-                    "mkt_temp": mkt_temp,
+                    "mkt_temp": mkt_temp, "board_pos": _is_board_pos,
                 })
 
             row = {

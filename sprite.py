@@ -24,10 +24,12 @@
 
 级别 level：1 = 关注股（自选/持仓）· 2 = 活跃资金异动 / 涨停炸板 · 3 = 全市场一般异动
 """
+import json
 import threading
 import time
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 
 import config
 
@@ -61,8 +63,11 @@ KIND_META = {
     "limit_up": {"icon": "🏆", "label": "封涨停板", "level": 2},
     "open_up":  {"icon": "💔", "label": "打开涨停", "level": 2},
     "sector":   {"icon": "🔥", "label": "板块涨速", "level": 2},
+    "sector_wave": {"icon": "🌊", "label": "板块脉冲", "level": 1},
+    "board_alert": {"icon": "🛒", "label": "排单盯盘", "level": 1},
     "volratio": {"icon": "📊", "label": "量比异动", "level": 3},
     "first_board": {"icon": "🎯", "label": "首板雷达", "level": 1},
+    "sprint":   {"icon": "⚡", "label": "冲刺预警", "level": 2},
 }
 
 
@@ -77,6 +82,9 @@ class SpriteEngine:
         self._cool = {}            # (kind, code) -> ts
         self._sector_cool = {}     # "hy:名称" -> ts
         self._board_hist = {}      # (type, name) -> deque[(ts, zdf)]
+        # 【2026-12-01 新增·板块脉冲】industry -> {code: (首封ts, name, amount_yi)}
+        self._sector_seals = {}
+        self._wave_cool = {}       # industry -> {"ts": 上次脉冲提醒ts, "count": 当时家数}
         self._focus_provider = None
         self._focus = set()
         self.events = deque(maxlen=config.SPRITE_EVENTS_MAX)
@@ -84,7 +92,13 @@ class SpriteEngine:
         self._boards = {"rocket": [], "speed": [], "sector": [],
                         "board_hy": [], "board_gn": [],
                         "limit_up": [], "dive": [], "first_board": [],
-                        "first_board_watch": []}   # v2：接近达标但被挡的票（可诊断）
+                        "first_board_watch": [], "dash": []}
+        # ⚡ 冲刺雷达：code -> {first_ts, last_ts, name, price, pct, prog, score, tier,
+        #                     sp1, sp2, pulse, wall, amount, status, parts, amt_hist}
+        self._dash = {}
+        self._dash_seen = set()      # 当日进过冲刺池的代码（算命中率分母）
+        self._theme_cache = {}       # code -> 题材名（当日缓存，避免每帧重复查询）
+        self._dash_stats = {"sealed": 0}
         self._stats = {
             "frames": 0, "last_frame": None, "day": "",
             "events_total": 0, "focus_size": 0, "hist_size": 0, "board_size": 0,
@@ -94,6 +108,7 @@ class SpriteEngine:
         # 首板雷达 v2：每只股票的双EMA状态 + 连续确认 + 大盘/情绪闸门
         # _fbs[code] = {ts, ema_fast, ema_slow, rise, streak, last_emit, last_reason}
         self._fbs = {}
+        self._fb_sampled = set()   # 当日进入临板采样池的代码（用于封板打标）
         self._gate_provider = None
         self._gate = {"allow": True, "reason": "未接入大盘/情绪闸门",
                       "temp": None, "stage": None}
@@ -195,8 +210,12 @@ class SpriteEngine:
         return max(0.0, min(1.2, (price - prev) / (zt - prev)))
 
     @staticmethod
-    def _fb_intent(rec, sp1, price, high):
+    def _fb_intent(rec, sp1, price, high, wall_decay=None):
         """封板意愿评分（0~100）：只用腾讯 qt 真实五档/委差/外盘/均价字段。
+
+        wall_decay：卖一墙消耗速度（0~1），由调用方按 60s 窗口的卖一量衰减算出。
+        临近涨停时涨停价上必然挂厚卖墙，故「委差为正 / 卖一薄」天然接近 0；
+        真正的「最后一脚」信号是这堵墙被迅速吃掉，因此它是本层最高权重因子。
 
         返回 (score, coverage, parts, missing)。缺失因子不参与计分并按可用权重
         归一化，避免「数据缺失 = 自动扣分」造成误判；coverage 过低时调用方拒绝推送。
@@ -209,6 +228,8 @@ class SpriteEngine:
                 missing.append(k)
             else:
                 parts[k] = max(0.0, min(1.0, float(val)))
+
+        put("wall_decay", wall_decay)
 
         wc = _f(rec.get("weicha"))
         b5 = _f(rec.get("bid5_vol")) or 0.0
@@ -238,6 +259,37 @@ class SpriteEngine:
                 {k: round(v, 2) for k, v in parts.items()}, missing)
 
     @staticmethod
+    def _fb_wall_decay(hist, ts, price):
+        """卖一墙消耗速度（0~1）：涨停前最后一脚的真实信号。
+
+        hist 为 [(ts, ask1_vol, price)] 按时间升序，末项为当前帧。
+        取「窗口前后」的一条作基准，按卖一量衰减率计分：
+          * 期间价格回撤超过 FB_WALL_DECAY_MAX_SLIP → 是撤单/回落，不是被吃，记 0
+          * 衰减率 / FB_WALL_DECAY_SAT 截断到 1（吃掉 50% 即满分）
+        数据不足（无历史或卖一量缺失）返回 None，由覆盖率归一化处理。
+        """
+        if not hist or price is None:
+            return None
+        cur = hist[-1][1]
+        if cur is None:
+            return None
+        win = float(getattr(config, "FB_WALL_DECAY_WINDOW", 60))
+        sat = float(getattr(config, "FB_WALL_DECAY_SAT", 0.5)) or 0.5
+        slip = float(getattr(config, "FB_WALL_DECAY_MAX_SLIP", 0.005))
+        ref = None
+        for pt, pa, pp in hist:
+            if ts - pt >= win and pa and pa > 0:
+                ref = (pa, pp)
+                break
+        if ref is None:
+            return None
+        pa, pp = ref
+        if pp and price < pp * (1.0 - slip):
+            return 0.0
+        return max(0.0, min(1.0, (pa - max(cur, 0.0)) / pa / sat))
+
+
+    @staticmethod
     def _fb_quality(rec, rise, sp2, impulse, trend_up, breakout):
         """趋势质量分（0~100）：v1 首板雷达的因子集合，改成加权而非 AND 硬链。"""
         w = dict(getattr(config, "FB_QUALITY_W", {}))
@@ -264,6 +316,223 @@ class SpriteEngine:
         with self.lock:
             f = self._fb_stats["filtered"]
             f[reason] = f.get(reason, 0) + 1
+
+    def _fb_sample_path(self):
+        """当日采样文件路径（REPORTS_DIR/logs/fb_samples/fb_YYYYMMDD.jsonl）。"""
+        sub = str(getattr(config, "FB_SAMPLE_DIR", "logs/fb_samples"))
+        day = datetime.now().strftime("%Y%m%d")
+        return Path(config.REPORTS_DIR) / sub / f"fb_{day}.jsonl"
+
+    def _fb_sample(self, rec, ts):
+        """临板帧采样：写一条 JSONL（板进度/意愿/质量/各因子），供阈值回测。
+
+        只落盘不做判定，任何写入异常都走 _err 记录，绝不静默吞掉，
+        也绝不因为写盘失败影响播报主链路。
+        """
+        if not getattr(config, "FB_SAMPLE_ENABLED", False) or not rec.get("code"):
+            return
+        try:
+            with self.lock:
+                lines = self._fb_stats.get("sampled", 0)
+                cap = int(getattr(config, "FB_SAMPLE_MAX_LINES", 200000))
+                if lines >= cap:
+                    return
+                self._fb_stats["sampled"] = lines + 1
+                self._fb_sampled.add(rec["code"])
+            path = self._fb_sample_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({**rec, "ts": int(ts)}, ensure_ascii=False) + "\n")
+        except Exception as e:
+            self._err("fb_sample", e)
+
+    def _fb_sample_seal(self, stamp):
+        """封板打标：把「曾在临板样本里出现过的票」当日首次封板记一条 sealed。"""
+        if not getattr(config, "FB_SAMPLE_ENABLED", False):
+            return
+        code = stamp.get("code")
+        if not code or code not in self._fb_sampled:
+            return
+        try:
+            path = self._fb_sample_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"event": "sealed", **stamp}, ensure_ascii=False) + "\n")
+        except Exception as e:
+            self._err("fb_sample_seal", e)
+
+    # ------------------------------------------------ ⚡ 冲刺雷达（打板主面板）
+    def _dash_plan(self, rec, price):
+        """挂单建议：距涨停 ≤1% 只能挂涨停价排队，远一点才给追单价。"""
+        ztp = _f(rec.get("zt_price"))
+        if not ztp or not price:
+            return "观察为主（缺涨停价，不给挂单价）", 0.0
+        dist = (ztp - price) / price * 100.0
+        if dist <= getattr(config, "DASH_NEAR_PCT", 1.0):
+            return f"挂 {ztp:.2f} 涨停价排队", dist
+        chase = round(price * (1 + getattr(config, "FB_SPRINT_CHASE_PCT", 0.5) / 100.0), 2)
+        return f"挂 {chase:.2f} 追（涨停价 {ztp:.2f}）", dist
+
+    def _dash_update(self, code, name, rec, ts, prog, sp1, sp2, ask_hist):
+        """冲刺雷达单票更新：打分 → 分档 → 落池；临界档负责语音播报与挂单建议。
+
+        与 L2 临板的关系：L2 是「临门一脚确认」（板进度 ≥85% + 意愿/质量双达标），
+        本层从 +3.5% 就开始盯，靠「位置 + 加速 + 量能脉冲 + 卖墙被吃」给综合分，
+        目的是像中国长城 13:25→13:38 那种 8 分钟直线拉板，中间每一波都能被看到。
+        """
+        if prog is None or not code:
+            return
+        lo = getattr(config, "DASH_PROGRESS_MIN", 0.35)
+        hi = getattr(config, "DASH_PROGRESS_MAX", 0.995)
+        d = self._dash.get(code)
+        if not (lo <= prog < hi):
+            if d:
+                d["status"] = "sealed" if code in self._zt_ever else "faded"
+                d["last_ts"] = ts
+            return
+        price = _f(rec.get("price"))
+        amount = _f(rec.get("amount_yi")) or 0.0
+        nm = str(name or "").upper().replace(" ", "")
+        if code in self._zt_ever:      # 今日已封过板：不再算冲刺，交给封板事件
+            if d:
+                d["status"] = "sealed"
+            return
+        if amount < getattr(config, "DASH_MIN_AMOUNT", 0.8) or "ST" in nm \
+                or "退" in nm or nm.startswith(("N", "C")):
+            return
+        if d is None:
+            d = {"first_ts": ts, "amt_hist": [], "emitted_tier": "",
+                 "peak": prog, "sealed": False, "status": "dashing"}
+            self._dash[code] = d
+            self._dash_seen.add(code)
+        d["last_ts"] = ts
+        # 量能脉冲：本帧成交额 / 前几帧环比中位数（>3 倍视为明显放量抢筹）
+        hist = d["amt_hist"]
+        hist.append((ts, amount))
+        if len(hist) > 8:
+            del hist[:-8]
+        pulse = None
+        if len(hist) >= 4:
+            deltas = [hist[i][1] - hist[i - 1][1] for i in range(1, len(hist))]
+            base_list = sorted(deltas[:-1])
+            base = base_list[len(base_list) // 2] if base_list else 0.0
+            if base and base > 0:
+                pulse = max(0.0, deltas[-1] / base)
+        wall = self._fb_wall_decay(ask_hist, ts, price)
+        high = _f(rec.get("high"))
+        outer, inner = _f(rec.get("outer")) or 0.0, _f(rec.get("inner")) or 0.0
+        # 题材归属：整个工作台为打板服务，打的是「题材里的票」，不做孤票。
+        # 命中 L0 趋势题材=1.0，有题材但不在趋势=0.5，无题材=0.2。
+        theme = self._theme_cache.get(code)
+        if theme is None:
+            try:
+                theme = self._fb_theme_tag(code) or ""
+            except Exception as e:
+                self._err("dash_theme", e)
+                theme = ""
+            self._theme_cache[code] = theme
+        if theme and theme in self._trends:
+            f_sec = 1.0
+        elif theme:
+            f_sec = 0.5
+        else:
+            f_sec = 0.2
+        parts = {
+            # 位置分：打板视角「离涨停越近越强」。旧式从 35% 线性摊到 99.5%，
+            # 导致 +7.1% 的强票位置只拿 0.56，综合分被压到临界线以下——
+            # 中国长城式直线拉板会漏报。改为板进度 0.85（≈距涨停 1.5%）即满分。
+            "pos": min(max(prog / 0.85, 0.0), 1.0),
+            "sp1": min(max((sp1 or 0.0) / 2.0, 0.0), 1.0),
+            "sp2": min(max((sp2 or 0.0) / 5.0, 0.0), 1.0),
+            "vol_pulse": (None if pulse is None else min(pulse / 3.0, 1.0)),
+            "wall": wall,
+            "outer": (None if outer + inner <= 0
+                      else min(max((outer / (outer + inner) - 0.4) / 0.4, 0.0), 1.0)),
+            "new_high": (None if (not high or not price)
+                         else (1.0 if price >= high * 0.998 else 0.0)),
+            "sector": f_sec,
+            "amount": min(amount / 10.0, 1.0),
+        }
+        w = dict(getattr(config, "DASH_W", {}))
+        avail = sum(w.get(k, 0) for k, v in parts.items() if v is not None)
+        score = (round(100.0 * sum(w.get(k, 0) * v for k, v in parts.items()
+                                   if v is not None) / avail, 1) if avail else 0.0)
+        tier = ("临界" if score >= getattr(config, "DASH_TIER_HOT", 75)
+                else "加速" if score >= getattr(config, "DASH_TIER_FAST", 58)
+                else "启动" if score >= getattr(config, "DASH_TIER_START", 42) else "")
+        plan, dist = self._dash_plan(rec, price)
+        d.update({
+            "ts": ts, "name": name, "price": price, "pct": _f(rec.get("pct")),
+            "prog": round(prog, 3), "score": score, "tier": tier,
+            "plan": plan, "dist_pct": round(dist, 2),
+            "sp1": (round(sp1, 2) if sp1 is not None else None),
+            "sp2": (round(sp2, 2) if sp2 is not None else None),
+            "pulse": (round(pulse, 2) if pulse is not None else None),
+            "wall": (round(wall, 2) if wall is not None else None),
+            "amount": round(amount, 2), "status": "dashing",
+            "theme": theme, "sector": round(f_sec, 2),
+            "parts": {k: (round(v, 2) if v is not None else None)
+                      for k, v in parts.items()},
+        })
+        d["peak"] = max(d.get("peak") or 0.0, prog)
+        # 进化环燃料：当日峰值候选留痕（含分项因子），收盘统一 flush
+        try:
+            import evo
+            evo.note(code=code, name=name, score=score, tier=tier, parts=parts,
+                     pct=d["pct"], prog=prog, ts=ts)
+        except Exception as e:
+            self._err("evo_note", e)
+        # 首次冲到「临界」→ 播报一次（冷却内不重复）
+        if tier == "临界" and d.get("emitted_tier") != "临界":
+            if self._cooled("sprint", code, ts,
+                            getattr(config, "DASH_COOLDOWN", 600)):
+                return
+            bits = [f"综合{score:.0f}分"]
+            if sp1 is not None or sp2 is not None:
+                bits.append(f"1分钟{(sp1 or 0):+.2f}% / 3分钟{(sp2 or 0):+.2f}%")
+            if pulse:
+                bits.append(f"量能{pulse:.1f}倍")
+            if wall is not None:
+                bits.append(f"卖墙吃掉{wall * 100:.0f}%")
+            txt = (f"冲刺预警 {name} {(d['pct'] or 0):+.2f}% 距涨停{dist:.2f}% · "
+                   + " · ".join(bits) + f" · {plan}")
+            voice = (f"注意，{name}冲刺，涨{(d['pct'] or 0):.1f}%，距涨停{dist:.1f}%，"
+                     f"一分钟涨{(sp1 or 0):.1f}%，综合{score:.0f}分。{plan}")
+            self._emit("sprint", ts, code, name, price, d["pct"], sp1, 60,
+                       amount, _f(rec.get("vol_ratio")), txt,
+                       level=(1 if code in self._focus else 2),
+                       extra={"plan": plan, "dist_pct": round(dist, 2),
+                              "score": score, "tier": tier,
+                              "wall_decay": d["wall"], "pulse": d["pulse"],
+                              "voice": voice, "board_progress": round(prog, 3)})
+            try:
+                import evo
+                evo.note(code=code, name=name, score=score, tier=tier, parts=parts,
+                         pct=d["pct"], prog=prog, ts=ts, emitted=True)
+            except Exception as e:
+                self._err("evo_emit", e)
+            d["emitted_tier"] = "临界"
+            d["emit_ts"] = ts
+            try:
+                d["emit_hm"] = datetime.fromtimestamp(ts).strftime("%H:%M:%S")
+            except Exception:
+                d["emit_hm"] = ""
+
+    def day_rows(self):
+        """全市场当日快照（供进化环收盘落盘，零额外网络请求）。"""
+        with self.lock:
+            return [dict(meta, code=code) for code, meta in self._meta.items()]
+
+    @staticmethod
+    def _hhmmss(first_time, fallback_ts):
+        """首封时间 'HHMMSS'/'HH:MM:SS' → 'HH:MM:SS'；解析不了用发现时刻兜底。"""
+        s = str(first_time or "").strip().replace(":", "")
+        if len(s) == 6 and s.isdigit():
+            return "%s:%s:%s" % (s[:2], s[2:4], s[4:6])
+        try:
+            return datetime.fromtimestamp(fallback_ts).strftime("%H:%M:%S")
+        except Exception:
+            return ""
 
     def _fb_theme_tag(self, code):
         """给临板事件打「趋势题材」标签：优先取 L0 选中的题材，否则取首个所属题材。"""
@@ -381,9 +650,18 @@ class SpriteEngine:
             self._cool.clear()
             self._sector_cool.clear()
             self._board_hist.clear()
+            # 板块脉冲跨日重置（今日封板家数按天统计）
+            self._sector_seals.clear()
+            self._wave_cool.clear()
             # v2：跨日清空首板确认状态 / 统计 / 昨日涨停基线（新日重拉）
             self._fbs.clear()
             self._fb_stats = {"emitted": 0, "watch": 0, "filtered": {}, "frames": 0}
+            self._fb_sampled.clear()
+            # 冲刺雷达跨日重置
+            self._dash.clear()
+            self._dash_seen.clear()
+            self._theme_cache.clear()
+            self._dash_stats = {"sealed": 0}
             self._prev_zt.clear()
             self._prev_zt_day = ""
             return True
@@ -401,6 +679,7 @@ class SpriteEngine:
             self._refresh_trends()
             self._rollover()
             speed_list, dive_list, fb_list, fb_watch = [], [], [], []
+            sprint_list = []
             with self.lock:
                 self._fb_stats["frames"] += 1
             w1, w2 = (config.SPRITE_WINDOWS + [180])[:2]
@@ -495,8 +774,14 @@ class SpriteEngine:
                                                   config.SPRITE_FB_EMA_SLOW)[1]
                         rise = ((s.get("rise", 0) + 1)
                                 if (s and es_new > s.get("ema_slow", 0)) else 0)
+                        # 卖一量历史：每帧都记（不限临板区），用于算「卖墙被吃」的速度
+                        a1_now = _f(rec.get("ask1_vol"))
+                        ask_hist = list(s.get("ask_hist") or [])
+                        if a1_now is not None and price is not None:
+                            ask_hist.append((ts, a1_now, price))
+                            ask_hist = ask_hist[-8:]
                         state = {"ts": ts, "ema_fast": ef_new, "ema_slow": es_new,
-                                 "rise": rise, "streak": 0,
+                                 "rise": rise, "streak": 0, "ask_hist": ask_hist,
                                  "last_emit": s.get("last_emit", 0), "last_reason": ""}
                         prog = self._board_progress(rec)
                         near_lo = getattr(config, "FB_NEAR_PROGRESS", 0.85)
@@ -524,8 +809,9 @@ class SpriteEngine:
                                 self._fb_bump(bad)
                                 state["last_reason"] = bad
                             else:
+                                wall_decay = self._fb_wall_decay(ask_hist, ts, price)
                                 intent, coverage, iparts, missing = self._fb_intent(
-                                    rec, sp1, price, high)
+                                    rec, sp1, price, high, wall_decay)
                                 lo = None
                                 for pt, ppct, _pp in (self._hist.get(code) or ()):
                                     if ts - pt <= w2:
@@ -572,6 +858,8 @@ class SpriteEngine:
                                     "reason": state["last_reason"] or "达标",
                                     "missing": missing, "focus": code in self._focus,
                                 }
+                                # 采样校准：每帧临板票打分落盘（只写盘，不影响判定）
+                                self._fb_sample(common, ts)
                                 need = int(getattr(config, "FB_CONFIRM_FRAMES", 2))
                                 cap = int(getattr(config, "FB_MAX_PER_FRAME", 3))
                                 if state["streak"] >= need and gate_ok and len(fb_list) < cap:
@@ -581,6 +869,9 @@ class SpriteEngine:
                                         dist = ((ztp - price) / price * 100.0
                                                 if ztp and price else 0.0)
                                         highlights = []
+                                        if iparts.get("wall_decay", 0) >= 0.6:
+                                            highlights.append(
+                                                f"卖墙被吃掉{iparts['wall_decay'] * 100:.0f}%")
                                         if iparts.get("ask_thin", 0) >= 0.8:
                                             highlights.append("卖压清空")
                                         if iparts.get("weicha", 0) >= 0.6:
@@ -617,6 +908,15 @@ class SpriteEngine:
                                             self._fb_stats["emitted"] += 1
                                 else:
                                     fb_watch.append(common)
+                        # ---- ⚡ 冲刺雷达：每帧持续打分进池（面板主看这个）----
+                        # 旧的「L1.5 事件式冲刺」已升级为常驻面板：事件流一闪而过看不到，
+                        # 现在改成 boards.dash 排行榜，临界档仍然发事件 + 语音 + 挂单建议。
+                        if getattr(config, "DASH_ENABLED", True):
+                            try:
+                                self._dash_update(code, name, rec, ts, prog,
+                                                  sp1, sp2, ask_hist)
+                            except Exception as e:
+                                self._err("dash", e)
                         self._fbs[code] = state
                     except Exception as e:
                         self._err("first_board", e)
@@ -632,6 +932,31 @@ class SpriteEngine:
                     fb_list, key=lambda x: (-x["total"], -x["intent"]))[:config.SPRITE_SPEED_TOP]
                 self._boards["first_board_watch"] = sorted(
                     fb_watch, key=lambda x: (-x["total"], -x["board_progress"]))[:12]
+                # ⚡ 冲刺雷达看板 = ①冲刺中（近 DASH_ACTIVE_SEC）②留痕（播报过 / 已封板）
+                # 【2026-12-09 修】原来只留「近 150 秒有更新」的票，结果面板永远卡在 12 行：
+                # 封板后的票不再进帧，150 秒后整行消失；语音播报过的立即封板票也看不到。
+                # 现在封过板 / 播报过的票整日留痕，按涨停时间倒序排在下面，用户能回查。
+                keep = getattr(config, "DASH_ACTIVE_SEC", 150)
+                trail_keep = getattr(config, "DASH_TRAIL_SEC", 14400)
+                live, trail = [], []
+                for c, v in self._dash.items():
+                    age = ts - (v.get("last_ts") or 0)
+                    if v.get("status") == "dashing" and v.get("last_ts") and age <= keep:
+                        live.append((c, v))
+                    elif (v.get("seal_hm") or v.get("emit_hm")) and age <= trail_keep:
+                        trail.append(dict(v, code=c))
+                self._boards["dash"] = (
+                    sorted([dict(v, code=c) for c, v in live],
+                           key=lambda x: (-x.get("score", 0), -x.get("prog", 0))
+                           )[:config.DASH_TOP_N]
+                    + sorted(trail, key=lambda x: (x.get("seal_hm") or x.get("emit_hm") or "",
+                                                   x.get("last_ts") or 0), reverse=True
+                             )[:getattr(config, "DASH_SEALED_N", 15)])
+                # 池子别无限长：既没封板也没播报过、且 30 分钟没动静的票直接清掉
+                for c in [c for c, v in self._dash.items()
+                          if not v.get("seal_hm") and not v.get("emit_hm")
+                          and ts - v.get("last_ts", 0) > 1800]:
+                    self._dash.pop(c, None)
                 self._fb_stats["watch"] = len(fb_watch)
                 self._stats["frames"] += 1
                 self._stats["last_frame"] = datetime.now().strftime("%H:%M:%S")
@@ -649,6 +974,23 @@ class SpriteEngine:
             self._err("feed_full", e)
 
     # --------------------------------------------------- 涨停池帧（封板/炸板）
+    @staticmethod
+    def _first_ts(first_time, fallback):
+        """首次封板时间 'HHMMSS'/'HH:MM:SS' → 今日 epoch；解析失败回退 fallback。
+
+        板块脉冲窗口统计必须用真实首封时间（而非发现时间），否则工作盘中途启动 /
+        涨停池轮询延迟时，早盘已封的票会被记成「刚刚封板」，窗口家数算错。"""
+        s = str(first_time or "").strip().replace(":", "")
+        if len(s) == 6 and s.isdigit():
+            try:
+                now = datetime.now()
+                dt = datetime(now.year, now.month, now.day,
+                              int(s[:2]), int(s[2:4]), int(s[4:6]))
+                return dt.timestamp()
+            except ValueError:
+                return fallback
+        return fallback
+
     def feed_pools(self, zt, zb=None, ts=None, in_trading=True):
         """涨停池帧：封涨停板 / 打开涨停事件；同时刷新涨停榜。"""
         ts = ts or time.time()
@@ -663,18 +1005,96 @@ class SpriteEngine:
                 primed = self._pool_primed
             new_codes = zt_codes - prev
             gone_codes = prev - zt_codes
+            # 采样打标：当日首次进入涨停池，且该票在临板采样池里出现过 → 记一条 sealed，
+            # 用于统计「某个意愿分数段最终封板率」，为阈值回测提供标签。
+            for _s in zt:
+                _c = _s.get("code")
+                if _c and _c not in self._zt_ever:
+                    self._fb_sample_seal({
+                        "code": _c, "name": _s.get("name", ""),
+                        "first_time": _s.get("first_time"),
+                        "lianban": _s.get("lianban"),
+                        "industry": _s.get("industry"),
+                    })
+                    # 冲刺雷达命中统计：进过冲刺池的票封板了 → 记一次命中
+                    if _c in self._dash_seen:
+                        self._dash_stats["sealed"] = self._dash_stats.get("sealed", 0) + 1
+                        _d = self._dash.get(_c)
+                        if _d:
+                            _d["sealed"] = True
+                            _d["status"] = "sealed"
+                            _d["seal_time"] = (_s.get("first_time") or "")
+                            _d["seal_hm"] = self._hhmmss(_s.get("first_time"), ts)
             # 首帧预热：进程刚启动时 prev 为空，若不跳过会把当日存量涨停全部当成
             # 「新封板」刷屏（实测重启即产生 55 条）。首帧只建基线，不产生事件。
+            # 【2026-12-01】但存量涨停必须按真实首封时间回填板块脉冲台账 —— 否则
+            # 工作盘中途启动时，早盘已封的票（如新大正 10:57）不在台账里，窗口家数漏算。
+            if not primed:
+                for s in zt:
+                    ind = str(s.get("industry") or "").strip()
+                    if not ind or not s.get("code"):
+                        continue
+                    with self.lock:
+                        self._sector_seals.setdefault(ind, {})[s.get("code")] = (
+                            self._first_ts(s.get("first_time"), ts),
+                            s.get("name", ""), s.get("amount_yi") or 0.0)
             if in_trading and primed:
                 name_map = {s.get("code"): s for s in zt}
                 for code in new_codes:
                     s = name_map.get(code) or {}
+                    industry = str(s.get("industry") or "").strip()
+                    # 【2026-12-01】封板事件带上 lianban/industry/first_time，
+                    # 前端据 lianban==1 把「首板封板」列为白名单播报（用户：新板块首板是重点）。
                     if not self._cooled("limit_up", code, ts):
                         self._emit(
                             "limit_up", ts, code, s.get("name", ""), None, s.get("pct"),
                             None, None, s.get("amount_yi"), None,
-                            f"{s.get('lianban', 1)}板封板 · {s.get('industry', '')} · 额{s.get('amount_yi') or 0:.1f}亿",
-                            level=1 if code in self._focus else 2)
+                            f"{s.get('lianban', 1)}板封板 · {industry} · 额{s.get('amount_yi') or 0:.1f}亿",
+                            level=1 if code in self._focus else 2,
+                            extra={"lianban": s.get("lianban"), "industry": industry,
+                                   "first_time": s.get("first_time")})
+                    # ---- 🌊 板块脉冲：同行业窗口内集体上板（稀土磁材/地产开发式行情）----
+                    try:
+                        if industry:
+                            seal_ts = self._first_ts(s.get("first_time"), ts)
+                            with self.lock:
+                                seals = self._sector_seals.setdefault(industry, {})
+                                seals[code] = (seal_ts, s.get("name", ""),
+                                               s.get("amount_yi") or 0.0)
+                            win = getattr(config, "SPRITE_SECTOR_WAVE_WINDOW", 1800)
+                            # 0 <= ts-t：首封时间解析出「未来时间」（数据时钟偏差/脏数据）时
+                            # 不能算进窗口，否则 ts-t 为负会永远 <= win，一家封板也触发板块脉冲
+                            recent = [(t, n, a) for (t, n, a) in seals.values()
+                                      if -300 <= ts - t <= win]
+                            n_recent = len(recent)
+                            vmin = getattr(config, "SPRITE_SECTOR_WAVE_MIN", 2)
+                            cd = getattr(config, "SPRITE_SECTOR_WAVE_COOLDOWN", 300)
+                            wc = self._wave_cool.get(industry) or {}
+                            last_ts, last_n = wc.get("ts", 0), wc.get("count", 0)
+                            # 触发：达到 MIN；升级：冷却已过且家数在涨（2→3→4…逐步升级播报）
+                            trig = (n_recent >= vmin and last_n == 0) or \
+                                   (n_recent >= vmin and ts - last_ts >= cd
+                                    and n_recent > last_n)
+                            if trig:
+                                recent.sort(key=lambda x: -x[0])
+                                names = "、".join(n for _t, n, _a in recent[:3])
+                                wmin = max(1, win // 60)
+                                self._wave_cool[industry] = {"ts": ts, "count": n_recent}
+                                if not self._cooled("sector_wave", industry, ts, cd):
+                                    voice = (f"注意，板块脉冲，{industry}，{wmin}分钟内"
+                                             f"{n_recent}家涨停，{names}")
+                                    self._emit(
+                                        "sector_wave", ts, "", industry, None, None,
+                                        None, win, sum(a for _t, _n, a in recent), None,
+                                        f"{industry} {wmin}分钟内 {n_recent} 家涨停"
+                                        f"（{names}{' 等' if n_recent > 3 else ''}）",
+                                        level=1,
+                                        extra={"industry": industry, "count": n_recent,
+                                               "window_min": wmin,
+                                               "names": [n for _t, n, _a in recent],
+                                               "voice": voice})
+                    except Exception as e:
+                        self._err("sector_wave", e)
                 for code in gone_codes:
                     s = zb_map.get(code) or self._meta.get(code) or {}
                     if not self._cooled("open_up", code, ts):
@@ -811,6 +1231,11 @@ class SpriteEngine:
                     "board_official_gn": config.SPRITE_BOARD_OFFICIAL_GN,
                     "board_min_zdf": config.SPRITE_BOARD_MIN_ZDF,
                     "windows": config.SPRITE_WINDOWS,
+                    "sector_wave": {
+                        "min": getattr(config, "SPRITE_SECTOR_WAVE_MIN", 2),
+                        "window_min": getattr(config, "SPRITE_SECTOR_WAVE_WINDOW", 1800) // 60,
+                        "cooldown": getattr(config, "SPRITE_SECTOR_WAVE_COOLDOWN", 300),
+                    },
                     "fb": {
                         "enabled": config.SPRITE_FB_ENABLED,
                         "min_pct": config.SPRITE_FB_MIN_PCT,
@@ -832,9 +1257,9 @@ class SpriteEngine:
                         "enabled": getattr(config, "FB_V2_ENABLED", False),
                         "near_progress": getattr(config, "FB_NEAR_PROGRESS", 0.85),
                         "near_progress_max": getattr(config, "FB_NEAR_PROGRESS_MAX", 0.995),
-                        "intent_min": getattr(config, "FB_INTENT_MIN", 68),
+                        "intent_min": getattr(config, "FB_INTENT_MIN", 50),
                         "quality_min": getattr(config, "FB_QUALITY_MIN", 55),
-                        "total_min": getattr(config, "FB_TOTAL_MIN", 66),
+                        "total_min": getattr(config, "FB_TOTAL_MIN", 54),
                         "coverage_min": getattr(config, "FB_INTENT_COVERAGE_MIN", 0.6),
                         "confirm_frames": getattr(config, "FB_CONFIRM_FRAMES", 2),
                         "impulse_min": getattr(config, "FB_IMPULSE_MIN", 3.0),
@@ -850,6 +1275,23 @@ class SpriteEngine:
                     "prev_zt_day": self._prev_zt_day,
                     "trends": list(self._trends)[:12],
                     "tracked": len(self._fbs),
+                },
+                "dash": {
+                    "stats": {
+                        "seen": len(self._dash_seen),
+                        "sealed": self._dash_stats.get("sealed", 0),
+                        "active": len(self._boards.get("dash") or []),
+                    },
+                    "thresholds": {
+                        "progress_min": getattr(config, "DASH_PROGRESS_MIN", 0.35),
+                        "progress_max": getattr(config, "DASH_PROGRESS_MAX", 0.995),
+                        "min_amount": getattr(config, "DASH_MIN_AMOUNT", 0.8),
+                        "tier_hot": getattr(config, "DASH_TIER_HOT", 75),
+                        "tier_fast": getattr(config, "DASH_TIER_FAST", 58),
+                        "tier_start": getattr(config, "DASH_TIER_START", 42),
+                        "cooldown": getattr(config, "DASH_COOLDOWN", 600),
+                        "weights": dict(getattr(config, "DASH_W", {})),
+                    },
                 },
                 "errors": self.errors[-5:],
             }

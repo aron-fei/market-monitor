@@ -28,6 +28,7 @@ class BottomRadar:
     def __init__(self):
         self._lock = threading.Lock()
         self._rows = None
+        self._zt_rows = None      # 【2026-12-01】封板首板表（可排单）
         self._meta = None
         self._ts = 0.0
         self._err = None
@@ -35,9 +36,9 @@ class BottomRadar:
 
     # ---------------- 内部 ----------------
     def _do_scan(self):
-        """真正跑一次扫描。返回 (rows, meta) 或抛异常。"""
+        """真正跑一次扫描。返回 (rows, meta, zt_rows) 或抛异常。"""
         res = bottom_surge.scan(top=bottom_surge.TOP_FOR_UI, verbose=False)
-        return res["rows"], res["meta"]
+        return res["rows"], res["meta"], (res.get("zt_rows") or [])
 
     def _refresh(self, sync=False):
         """刷新缓存。sync=True 时同步执行（仅首次/手动强制用）。"""
@@ -46,10 +47,12 @@ class BottomRadar:
                 return
             self._refreshing = True
         try:
-            rows, meta = self._do_scan()
+            rows, meta, zt_rows = self._do_scan()
             with self._lock:
                 self._rows, self._meta, self._ts, self._err = rows, meta, time.time(), None
-            print(f"[bottom_radar] 刷新完成 {meta.get('asof')} 命中 {meta.get('hits')}")
+                self._zt_rows = zt_rows
+            print(f"[bottom_radar] 刷新完成 {meta.get('asof')} 命中 {meta.get('hits')} "
+                  f"封板首板 {len(zt_rows)}")
         except Exception as e:
             with self._lock:
                 self._err = f"{type(e).__name__}: {e}"
@@ -97,6 +100,7 @@ class BottomRadar:
                 "retry_after": 3 if self._rows is None else None,
                 "meta": self._meta or {},
                 "rows": self._rows or [],
+                "zt_rows": self._zt_rows or [],
                 "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
 

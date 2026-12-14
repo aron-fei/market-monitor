@@ -18,6 +18,7 @@ from datetime import datetime
 _lock = threading.Lock()
 _last = {}
 _suppressed = {}
+_degraded = {}
 
 
 def quiet_warn(tag, exc, min_interval=60):
@@ -34,12 +35,42 @@ def quiet_warn(tag, exc, min_interval=60):
           f"{type(exc).__name__}: {exc}{extra}", flush=True)
 
 
+def degrade(tag, msg):
+    """登记一项「已知降级」状态。
+
+    与 quiet_warn 的分工：
+      - quiet_warn 管**异常**（不该刷屏但必须可追溯），有 60s 抑制窗口；
+      - degrade 管**能力缺失**（主链路照跑，但某项分析/检测本期没有数据），
+        它不是异常，不该被异常计数淹没 —— 必须能单独被 /api/health 看见。
+
+    用法：
+        log_util.degrade("review_deep.pending_sell_confirm", "缺少当日卖出确认单")
+    """
+    with _lock:
+        _degraded[tag] = {"message": str(msg),
+                          "since": datetime.now().isoformat(timespec="seconds")}
+    print(f"[{datetime.now():%H:%M:%S}] [degraded] {tag}: {msg}", flush=True)
+
+
+def clear_degrade(tag):
+    """某项降级已恢复，清掉登记。"""
+    with _lock:
+        _degraded.pop(tag, None)
+
+
+def degraded_state():
+    """给 /api/health 用：当前所有已知降级项（只读快照）。"""
+    with _lock:
+        return dict(_degraded)
+
+
 def stats():
     """给 /api/health 用：返回当前被抑制的异常计数（只读快照）。"""
     with _lock:
         return {"tracked_tags": len(_last),
                 "suppressed_total": sum(_suppressed.values()),
-                "suppressed_by_tag": dict(_suppressed)}
+                "suppressed_by_tag": dict(_suppressed),
+                "degraded": dict(_degraded)}
 
 
 if __name__ == "__main__":

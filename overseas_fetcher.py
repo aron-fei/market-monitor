@@ -393,3 +393,187 @@ if __name__ == "__main__":
         print("  us-hot", p["name"], p["price"], p["pct"], p["amount_yi"], "亿")
     for p in us["pool_cn"][:5]:
         print("  us-cn", p["name"], p["price"], p["pct"], p["amount_yi"], "亿")
+
+# ---------------- 港美股分开看（2026-12-12）----------------------------------
+# 这两个函数是「按需拉取」，不起线程：美股一天只变一次（隔夜），港股 solo 池 21 只
+# 一次 qt 请求就够，没必要各开一条常驻线程占用资源。
+
+def us_overnight():
+    """隔夜美股：板块 ETF 定调 + 龙头涨幅 + A 股映射题材。
+
+    A 股 09:30 开盘时美股已经收盘，所以这里给的是「上一个美股交易日」的完整结果，
+    用途是决定今天往哪个方向找票，不是可以直接买的标的。
+    """
+    etfs = [c for c, _ in config.US_SECTOR_ETFS]
+    leaders = list(config.US_LEADERS)
+    theme_codes = [c for _, codes, _ in config.US_THEMES for c in codes]
+    idx = [(c[2:] if c.lower().startswith("us") else c) for c, _ in config.US_INDICES]
+    syms, seen = [], set()
+    for c in etfs + leaders + theme_codes + idx:   # 有序去重：SOXX 同时出现在指数和板块里
+        if c not in seen:
+            seen.add(c)
+            syms.append(c)
+    text = _qt_text(["us" + c for c in syms])
+    rows = _parse_qt_lines(text, set(syms), stock_keys=set(etfs + leaders + theme_codes),
+                           prefix="us")
+
+    indices = []
+    for code, name in config.US_INDICES:
+        k = code[2:] if code.lower().startswith("us") else code
+        r = rows.get(k)
+        if r:
+            indices.append({"code": k, "name": name, "pct": r["pct"], "price": r["price"]})
+
+    sectors = []
+    for c, n in config.US_SECTOR_ETFS:
+        r = rows.get(c)
+        if not r:
+            continue
+        sectors.append({"etf": c, "name": n, "pct": r["pct"],
+                        "a_map": config.US_THEME_MAP.get(n, "")})
+    sectors.sort(key=lambda x: -x["pct"])
+
+    lead = []
+    for c in config.US_LEADERS:
+        r = rows.get(c)
+        if r:
+            lead.append({"code": c, "name": r["name"], "pct": r["pct"], "price": r["price"]})
+    lead.sort(key=lambda x: -x["pct"])
+
+    asof = ""
+    for r in rows.values():
+        t = r.get("time") or ""
+        if len(t) >= 16:
+            asof = t[:16]
+            break
+
+    # 主题传导：全球资金在买什么 -> A 股哪个题材会跟
+    themes = []
+    for name, codes, amap in config.US_THEMES:
+        ps = [rows[c]["pct"] for c in codes if c in rows]
+        if len(ps) < 2:            # 只跑出一只不算「主题在动」
+            continue
+        themes.append({"name": name, "pct": round(sum(ps) / len(ps), 2),
+                       "a_map": amap, "n": len(ps)})
+    themes.sort(key=lambda x: -abs(x["pct"]))
+    hot_themes = [t for t in themes if abs(t["pct"]) >= config.US_THEME_MIN_PCT][:4]
+
+    return {
+        "asof": asof,                                  # 美东时间（qt 时间戳原样）
+        "themes": hot_themes,
+        "indices": indices,
+        "top": sectors[:3],
+        "bottom": sectors[-3:][::-1] if len(sectors) >= 3 else [],
+        "leaders": lead[:8],
+        "laggards": lead[-4:][::-1] if len(lead) >= 4 else [],
+        "ok": bool(sectors),
+    }
+
+
+def hk_solo():
+    """港股独立标的：A 股没有对应公司的新经济票（大模型/机器人/新消费），无涨跌停。
+
+    与 A 股同开同收，跟涨跟跌的票没有跟踪价值；这里只盯「港股独有 + 今天在动」的。
+    """
+    codes = [c for c, _, _, _ in config.HK_SOLO]
+    text = _qt_text(["hk" + c for c in codes])
+    rows = _parse_qt_lines(text, set(codes), stock_keys=set(codes), prefix="hk")
+
+    out = []
+    for c, n, logic, conn in config.HK_SOLO:
+        r = rows.get(c)
+        if not r:
+            continue
+        out.append({"code": c, "name": n or r.get("name") or c, "logic": logic,
+                    "connect": bool(conn), "price": r["price"], "pct": r["pct"],
+                    "amount_yi": r.get("amount_yi", 0.0)})
+    out.sort(key=lambda x: -x["pct"])
+    hot = [x for x in out if x["pct"] >= config.HK_SOLO_HOT_PCT
+           and (x["amount_yi"] or 0) >= config.HK_SOLO_HOT_YI]
+    return {"rows": out, "hot": hot, "ok": bool(out),
+            "asof": datetime.now().strftime("%H:%M:%S")}
+
+# ---------------- 港股核心资产（2026-12-12）----------------------------------
+# 腾讯/阿里/小米这些是「中国资产的定价场」：A 股买不到，无涨跌停，还有新闻催化。
+# 位置（离 52 周高点多远、站不站 20 日线）走新浪日线，慢，单独算、结果落盘。
+
+def _hk_core_state(dd, ma_pos):
+    """性价比标签：先看离高点跌了多少，再看站不站 20 日线。"""
+    if dd is None:
+        return "", ""
+    if dd >= config.HK_CORE_DEEP:
+        return ("深跌区", "深跌转强" if (ma_pos or 0) >= 0 else "深跌未稳")
+    if dd < config.HK_CORE_NEAR:
+        return ("高位区", "高位强势" if (ma_pos or 0) >= 0 else "高位回落")
+    return ("中位", "中位震荡")
+
+
+def hk_core_positions():
+    """慢路径：拉 10 只新浪港股日线算 52 周高低 + 20 日线，落盘 data/hk_core_pos.json。
+
+    10 只 × 5000 行，整体 10~20 秒，所以只在后台线程里跑，接口只读文件。
+    """
+    import akshare as ak
+    out = {}
+    for code, name, _ in config.HK_CORE:
+        try:
+            d = ak.stock_hk_daily(symbol=code, adjust="qfq")
+            if d is None or len(d) < 25:
+                continue
+            tail = d.tail(config.HK_CORE_POS_DAYS)
+            price = float(tail["close"].iloc[-1])
+            high = float(tail["high"].max())
+            low = float(tail["low"].min())
+            ma20 = float(tail["close"].tail(20).mean())
+            out[code] = {
+                "high52": round(high, 2), "low52": round(low, 2),
+                "ma20": round(ma20, 2),
+                "dd": round((high - price) / high, 4) if high else None,
+                "ma20_pos": round((price - ma20) / ma20, 4) if ma20 else None,
+            }
+        except Exception as e:
+            print(f"[hk_core] {code} {name} 日线失败: {type(e).__name__}: {e}")
+    return out
+
+
+def hk_core_pos_load():
+    import json
+    from pathlib import Path
+    f = Path(__file__).parent / "data" / "hk_core_pos.json"
+    if not f.exists():
+        return {}
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        if d.get("date") == datetime.now().strftime("%Y-%m-%d"):
+            return d.get("rows") or {}
+    except Exception as e:
+        print(f"[hk_core] 位置缓存坏了: {type(e).__name__}: {e}")
+    return {}
+
+
+def hk_core():
+    """港股核心资产：实时涨跌（qt，快）+ 位置（文件，慢）+ 性价比标签。"""
+    codes = [c for c, _, _ in config.HK_CORE]
+    text = _qt_text(["hk" + c for c in codes])
+    rows = _parse_qt_lines(text, set(codes), stock_keys=set(codes), prefix="hk")
+    pos = hk_core_pos_load()
+
+    out = []
+    for c, n, logic in config.HK_CORE:
+        r = rows.get(c)
+        if not r:
+            continue
+        p = pos.get(c) or {}
+        zone, state = _hk_core_state(p.get("dd"), p.get("ma20_pos"))
+        out.append({"code": c, "name": n, "logic": logic,
+                    "price": r["price"], "pct": r["pct"],
+                    "amount_yi": r.get("amount_yi", 0.0),
+                    "dd": p.get("dd"), "high52": p.get("high52"),
+                    "ma20_pos": p.get("ma20_pos"),
+                    "zone": zone, "state": state,
+                    "has_pos": bool(p)})
+    # 不按涨幅排：核心资产的顺序是「腾讯/阿里/美团/小米…」，用户眼里这几只的位置要稳定，
+    # 涨跌幅排序会让腾讯跌 0.6% 就掉出视野——机会票由前端单独补进来。
+    return {"rows": out, "ok": bool(out), "has_pos": bool(pos),
+            "asof": datetime.now().strftime("%H:%M:%S")}
+

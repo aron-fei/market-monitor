@@ -34,6 +34,11 @@ _A_CODES = os.path.join(_HERE, "data", "a_codes.json")
 
 _SNAP_CACHE = {"ts": 0.0, "rows": None}
 _SNAP_TTL = 45.0
+# 【2026-12-10 移植】熔断：整段网络不可用时（如公司网络封东财），
+# 连续失败后 5 分钟内直接走回落，不再每帧重试 19 批 × 4 host × 8s。
+_FAIL = {"until": 0.0, "hits": 0}
+_FAIL_COOLDOWN = 300.0
+_FAIL_TRIP = 2
 _BATCH = 300
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
 # 2026-12-08：单 host 会被远端限流/断连（实测 push2 全量扫描后整段 000），
@@ -97,11 +102,47 @@ def scan_market_snapshot(force=False):
     now = time.time()
     if not force and _SNAP_CACHE["rows"] is not None and now - _SNAP_CACHE["ts"] < _SNAP_TTL:
         return _SNAP_CACHE["rows"]
+    if now < _FAIL["until"] and not force:
+        disk_rows, disk_ts = _load_disk()
+        if disk_rows and now - disk_ts < 6 * 3600:
+            _SNAP_META.update({"source": "disk", "asof": disk_ts, "stale": True})
+            return disk_rows
+        _SNAP_META.update({"source": "none", "asof": 0.0, "stale": True})
+        return []
     codes = _load_a_codes()
     if not codes:
         return []
     raw = []
-    for i in range(0, len(codes), _BATCH):
+    # 预检（2026-12-10）：公司网络整段封 push2，若不预检就要 19 批 × 4 host × 8s 才认输，
+    # 期间板块/报告/工作台全被拖住。先打一批（3s 超时单 host），失败立刻计数并放弃本帧。
+    _probe_q = ("/api/qt/ulist.np/get?fltt=2"
+                "&fields=f2,f3,f6,f8,f10,f12,f14,f22,f62,f100,f184&secids="
+                + ",".join(_em_secid(c) for c in codes[:_BATCH]))
+    _probe_ok = False
+    for _h in _HOSTS[:2]:      # 两个 host、5s 超时：单 host 抖动不该直接判死
+        try:
+            _r = requests.get("https://" + _h + _probe_q, headers=_HEADERS, timeout=5)
+            _probe_diff = (_r.json().get("data") or {}).get("diff") or []
+            if _probe_diff:
+                raw.extend(_probe_diff)
+                _probe_ok = True
+                break
+        except Exception:
+            _probe_diff = []
+    if not _probe_ok:
+        _FAIL["hits"] += 1
+        if _FAIL["hits"] >= _FAIL_TRIP:
+            _FAIL["until"] = now + _FAIL_COOLDOWN
+            print("[WARN] 东财快照不可达（预检失败），%.0f 秒内不再重试（走 THS/磁盘回落）" % _FAIL_COOLDOWN)
+        else:
+            print("[WARN] 东财快照预检失败，本帧跳过（第 %d 次）" % _FAIL["hits"])
+        disk_rows, disk_ts = _load_disk()
+        if disk_rows and now - disk_ts < 6 * 3600:
+            _SNAP_META.update({"source": "disk", "asof": disk_ts, "stale": True})
+            return disk_rows
+        _SNAP_META.update({"source": "none", "asof": 0.0, "stale": True})
+        return []
+    for i in range(_BATCH, len(codes), _BATCH):
         secids = ",".join(_em_secid(c) for c in codes[i:i + _BATCH])
         query = ("/api/qt/ulist.np/get?fltt=2"
                  "&fields=f2,f3,f6,f8,f10,f12,f14,f22,f62,f100,f184&secids=" + secids)
@@ -138,6 +179,13 @@ def scan_market_snapshot(force=False):
             "amt": _num(x.get("f6")), "turnover": _num(x.get("f8")), "volratio": _num(x.get("f10")),
             "netin": _num(x.get("f62")), "netin_pct": _num(x.get("f184")),
         })
+    if not raw:
+        _FAIL["hits"] += 1
+        if _FAIL["hits"] >= _FAIL_TRIP:
+            _FAIL["until"] = now + _FAIL_COOLDOWN
+            print("[WARN] 东财快照连续不可用，%.0f 秒内不再重试（走 THS/磁盘回落）" % _FAIL_COOLDOWN)
+    else:
+        _FAIL["hits"] = 0
     if rows:
         _SNAP_CACHE.update({"ts": now, "rows": rows})
         _SNAP_META.update({"source": "em", "asof": now, "stale": False})

@@ -25,6 +25,7 @@ import futures_fetcher  # M3 期货/外盘（独立线程，错误隔离不阻�
 import futures_strategy  # M5 期货策略（K线缓存 + 四因子打分，ADR-0024）
 import linkage  # M4 联动观察（无独立线程，前端 30s 轮询即时聚合）
 import fut_advisor  # M6 期货超短顾问（T+0 日内信号，ADR-0026）
+import evo  # 进化环：信号留痕 → 次日结算 → 阈值建议（只建议不改值）
 import sprite  # M7 短线精灵异动引擎（全局事件流，data_fetcher 直接喂数据）
 import mood_engine  # 情绪周期（首板雷达的大盘/情绪闸门）
 import board_rank  # M7 板块榜（腾讯官方 speed 涨速字段，替代失效的 THS 板块涨速）
@@ -40,6 +41,9 @@ import bottom_radar  # M8 底部放量雷达（ADR-0033，缓存+后台刷新，
 import board_watch   # 2026-12-01 排单打板监控：雷达扫封板首板 → 用户排单 → 盯封单抛压提醒撤单
 import position_watch  # M9 持仓实时跟踪（ADR-0034，交易时段逐帧评估持仓 → 分层操作建议+异动）
 import zt_board_stat  # 2026-11-06 开盘啦借鉴：板块强度榜 / 涨停晋级率 / 亏钱效应（纯现算）
+import pulse  # 2026-12-12 盘中指令台：涨停→归因（题材/消息/资金/地位）→决策
+import theme_index  # 2026-12-12 题材索引（东财数据中心全市场「个股↔概念」双向索引）
+import intel_sentinel  # 2026-12-12 情报哨兵：消息→题材→关注池→加速→待确认买入单
 import gjd_etf  # 2026-11-06 GJD 宽基 ETF 资金面（国家队是否放量买入 → 推票闸门修正项）
 from datetime import datetime, timedelta
 import json
@@ -50,7 +54,6 @@ import time
 import traceback
 
 app = Flask(__name__)
-_REPORT_LIVE_CACHE = None   # /api/report_live 的 30 秒缓存（实时报告，2026-12-08）
 # 防止浏览器/代理缓存模板（开发期频繁改动，老缓存会导致用户看不到新版）
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
 app.jinja_env.auto_reload = True
@@ -479,14 +482,72 @@ def _refresh_prev_zt():
         print(f"[strategy] 昨日涨停基线失败: {type(e).__name__}: {e}")
 
 
+def _rotate_logs(max_mb=8):
+    """启动时给 flask 日志做截断式轮转（2026-12-12）。
+
+    launchd 用 StandardOutPath 追加写，没有轮转 → 实测 out 12MB / err 15MB 还在涨。
+    必须「先复制再 truncate」而不是 rename：rename 后 launchd 的 fd 仍指向旧 inode，
+    新文件永远不增长，等于把日志写丢。
+    """
+    import shutil
+    d = Path(__file__).parent / "reports" / "logs"
+    if not d.exists():
+        return
+    for name in ("flask.out.log", "flask.err.log"):
+        f = d / name
+        try:
+            if not f.exists() or f.stat().st_size <= max_mb * 1024 * 1024:
+                continue
+            bak = f.with_name(name + ".1")
+            shutil.copy2(f, bak)
+            with open(f, "r+") as fh:
+                fh.truncate(0)
+            print(f"[boot] 日志轮转 {name} -> {bak.name}（保留一份历史）")
+        except Exception as e:
+            print(f"[boot] 日志轮转失败 {name}: {type(e).__name__}: {e}")
+
+
 def _strategy_worker():
-    # 启动首分钟每 10s 刷一次（此时板块榜/涨停池刚就绪，避免题材标签空窗），之后 60s
+    """首板雷达的题材标签 + 昨日涨停基线刷新。
+
+    2026-12-12 降频：原来无脑 60s 一次（每次都要打东财涨停池 + 题材榜）。
+    实际这两样数据一天只变几十次，60s 纯属白打。改成：
+    启动首分钟 10s×6 次暖机 → 盘中 180s → 非交易时段 900s。
+    """
     tick = 0
     while True:
         _refresh_trend_names()
         _refresh_prev_zt()
         tick += 1
-        time.sleep(10 if tick < 6 else 60)
+        if tick < 6:
+            time.sleep(10)
+            continue
+        now = datetime.now()
+        in_session = (now.weekday() < 5 and
+                      (9, 15) <= (now.hour, now.minute) <= (15, 10))
+        time.sleep(180 if in_session else 900)
+
+
+def _evo_close_worker():
+    """每天 15:05 落盘 + 结算 + 扫描一次（按日期打点，幂等）。"""
+    mark = os.path.join(evo.DATA, "evo_last.json")
+    while True:
+        try:
+            now = datetime.now()
+            stamp = now.strftime("%Y%m%d")
+            last = evo._load_json(mark, {}).get("date", "")
+            if now.weekday() < 5 and now.strftime("%H:%M") >= "15:05" and last != stamp:
+                rows = sprite.instance().day_rows()
+                evo.save_day_snapshot(stamp, rows)
+                evo.tracker().flush()
+                st = evo.settle()
+                evo.build_report()
+                evo._atomic_write(mark, json.dumps(
+                    {"date": stamp, "at": now.strftime("%H:%M:%S"), **st}, ensure_ascii=False))
+                print("[evo] 收盘结算 %s rows=%d %s" % (stamp, len(rows), st))
+        except Exception as e:
+            print("[evo] 收盘任务失败: %s: %s" % (type(e).__name__, e))
+        time.sleep(300)
 
 
 def start_strategy():
@@ -767,11 +828,6 @@ def _build_zt_theme_groups(md_snap, brank_snap):
 def api_dashboard():
     snap = md.snapshot()
     try:
-        import em_snapshot
-        snap["sectors_meta"] = em_snapshot.snapshot_meta()
-    except Exception:
-        snap["sectors_meta"] = {"source": "none", "asof": 0, "stale": True}
-    try:
         brank_snap = brank.snapshot()
         groups_ind = _build_zt_board_groups(snap, brank_snap)
         groups_theme = _build_zt_theme_groups(snap, brank_snap)
@@ -844,90 +900,6 @@ def api_dashboard():
     return jsonify(snap)
 
 
-@app.route("/api/report_live")
-def api_report_live():
-    """【2026-12-08】实时报告：把原「定时定点」报告的骨架搬进工作台，随时可看。
-
-    用户原话：报告很多内容工作台已经有了，而且定时生成天然滞后。这里直接用工作台同一份
-    东财全市场快照（em_snapshot）现算，30 秒缓存，不再等 09:25/10:40/13:40/14:40 四个时点。
-    覆盖：盘面宽度/涨停结构、行业资金榜、尾盘抢筹候选（次日涨停预期）。
-    时段报告的 txt/html 归档仍保留，用于事后复盘追溯。
-    """
-    import em_snapshot
-    global _REPORT_LIVE_CACHE
-    now = time.time()
-    if _REPORT_LIVE_CACHE and now - _REPORT_LIVE_CACHE["ts"] < 30:
-        return jsonify(_REPORT_LIVE_CACHE["payload"])
-    try:
-        snap = md.snapshot()
-        boards = em_snapshot.sector_board()
-        picks = em_snapshot.tail_alpha_picks()
-    except Exception as e:
-        return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}"}), 500
-
-    try:
-        _meta = em_snapshot.snapshot_meta()
-    except Exception:
-        _meta = {"source": "none", "asof": 0, "stale": True}
-    stale_note = ""
-    if _meta.get("stale") and _meta.get("asof"):
-        _lag = int((time.time() - float(_meta["asof"])) / 60)
-        stale_note = (f"<div class='nl-stale'>⚠️ 东财实时接口当前不可用（限流/断连），"
-                      f"以下为 {_lag} 分钟前的磁盘快照，仅供参考。</div>")
-    elif _meta.get("stale"):
-        stale_note = "<div class='nl-stale'>⚠️ 东财实时接口当前不可用，暂无快照可展示。</div>"
-
-    b = snap.get("breadth") or {}
-    up, down, flat = b.get("up") or 0, b.get("down") or 0, b.get("flat") or 0
-    zt, zb, dt = snap.get("zt_count") or 0, snap.get("zb_count") or 0, snap.get("dt_count") or 0
-    zb_rate = (zb / (zt + zb) * 100) if (zt + zb) else 0.0
-
-    def yi(v):
-        return f"{v/1e8:+.2f}亿"
-
-    rows = "".join(
-        f"<tr><td>{i+1}</td><td class='nl-name'>{bd['plate']}</td>"
-        f"<td class='{'up' if bd['pct'] >= 0 else 'dn'}'>{bd['pct']:+.2f}%</td>"
-        f"<td class='{'up' if bd['netin'] >= 0 else 'dn'}'>{yi(bd['netin'])}</td>"
-        f"<td>{bd['zt']}</td><td class='dim'>{bd['up']}/{bd['n']}</td></tr>"
-        for i, bd in enumerate(boards[:8]))
-
-    cards = ""
-    for i, x in enumerate(picks):
-        cards += (
-            f"<div class='nl-pick'><div class='nl-pick-hd'><b>{x['name']}</b>"
-            f"<span class='dim'>{x['symbol']} · {x['plate']['plate']}</span></div>"
-            f"<div class='nl-pick-mid'><span class='up'>{x['pct']:+.2f}%</span>"
-            f"<span>主力净流入 <b class='{'up' if x['netin'] >= 0 else 'dn'}'>{yi(x['netin'])}</b>"
-            f"（占比 {x['netin_pct']:.1f}%）</span>"
-            f"<span>涨速 {x['speed']:+.2f}% · 换手 {x['turnover']:.1f}% · 成交 {x['amt']/1e8:.0f}亿</span>"
-            f"<span class='score'>抢筹分 {x['score']:.0f}</span></div>"
-            f"<div class='nl-pick-logic'>{em_snapshot.tail_thesis(x)}</div></div>")
-
-    html = f"""
-<div class="nl-wrap">
-  {stale_note}
-  <div class="nl-hd">数据时点 <b>{snap.get('time','--')}</b> · 东财全市场实时口径 · 30 秒刷新
-    <span class="dim">（取代定时报告：不再等固定时点，盘中随时看）</span></div>
-  <div class="nl-cards">
-    <div class="nl-card"><span class="dim">涨跌家数</span><b>红 {up} / 绿 {down} / 平 {flat}</b></div>
-    <div class="nl-card"><span class="dim">涨停 / 炸板</span><b>{zt} 家 · 炸板率 {zb_rate:.0f}%</b></div>
-    <div class="nl-card"><span class="dim">跌停</span><b>{dt} 家</b></div>
-    <div class="nl-card"><span class="dim">最强板块</span><b>{boards[0]['plate'] if boards else '--'}</b></div>
-  </div>
-  <h4>行业资金榜（主力净流入 + 涨停家数）</h4>
-  <table class="nl-tbl"><thead><tr><th>#</th><th>板块</th><th>涨幅</th><th>主力净流入</th><th>涨停</th><th>上涨/成分</th></tr></thead>
-  <tbody>{rows}</tbody></table>
-  <h4>尾盘抢筹候选 · 次日涨停预期 <span class="dim">（实时，非 14:40 定点）</span></h4>
-  {cards or '<div class="dim" style="padding:8px">当前无满足条件的抢筹票（需：涨幅 2.5%~9.5% 未封板 + 主力净流入≥0.3亿且占比≥2% + 成交≥8亿 + 换手 3%~40% + 尾盘涨速≥0）</div>'}
-</div>"""
-    payload = {"ok": True, "time": snap.get("time"), "html": html,
-               "picks": [{"symbol": x["symbol"], "name": x["name"], "plate": x["plate"]["plate"],
-                          "pct": x["pct"], "score": x["score"]} for x in picks]}
-    _REPORT_LIVE_CACHE = {"ts": now, "payload": payload}
-    return jsonify(payload)
-
-
 @app.route("/api/gjd")
 def api_gjd():
     """GJD（国家队/汇金系）宽基 ETF 资金面：放量倍数 + 主动净买入 + 梯队。
@@ -944,6 +916,60 @@ def api_gjd():
         except Exception as e:
             print(f"[gjd] 手动刷新失败: {type(e).__name__}: {e}")
     return jsonify(snap)
+
+
+@app.route("/api/review_core")
+def api_review_core():
+    """复盘闭环：情绪六件套时序 + 次日三池(if-then) + 计划对账。
+
+    纯读本地文件（data/emotion_history.jsonl / data/review_plans / data/review_ledger.jsonl），
+    不做实时取数 —— 保证前端轮询不会拖慢工作台。
+    """
+    import datetime as _dt
+    import review_core as rc
+    today = _dt.datetime.now().strftime("%Y%m%d")
+    try:
+        summary = rc.series_summary(20)
+    except Exception as e:
+        summary = {"error": f"{type(e).__name__}: {e}"}
+    # 盘中最该看的是"今天这张计划"（昨天定的），收盘后才有明天那张。
+    # 所以：今天 → 明天 → latest 依次回落，并在 next 里带上明日预览。
+    plan, plan_next = {}, {}
+    try:
+        nxt = rc.next_trade_date(today)
+        plan_next = rc.load_plan(nxt)
+        plan = rc.load_plan(today) or plan_next or rc.load_plan("latest")
+        if plan and plan.get("for_date") and plan["for_date"] != today:
+            plan["stale"] = True          # 展示的不是今天该执行的那份
+        if plan_next and plan_next.get("for_date") != plan.get("for_date"):
+            plan = dict(plan)
+            plan["next"] = plan_next
+    except Exception as e:
+        plan = {"error": f"{type(e).__name__}: {e}"}
+    try:
+        led = rc.ledger(10)
+        led_sum = rc.ledger_summary(20)
+    except Exception:
+        led, led_sum = [], {}
+    # 信号体检：首板雷达封板事件的次日表现（只读缓存，不在这里打行情请求）
+    sig = {}
+    try:
+        import os as _os
+        _p = _os.path.join(rc.DATA, "signal_perf.json")
+        if _os.path.exists(_p):
+            with open(_p, encoding="utf-8") as _f:
+                _d = json.load(_f)
+            _items = list((_d.get("items") or {}).values())
+            _ds = sorted({v.get("date") for v in _items if v.get("date")})[-10:]
+            _items = [v for v in _items if v.get("date") in _ds]   # 与日报同窗口
+            sig = {"updated_at": _d.get("updated_at"),
+                   "n": len(_items),
+                   "summary": rc._sig_agg(_items) if _items else None}
+    except Exception:
+        sig = {}
+    return jsonify({"today": today, "summary": summary, "plan": plan,
+                    "ledger": led, "ledger_summary": led_sum, "signal": sig,
+                    "series": rc.series(20) if True else []})
 
 
 @app.route("/api/global")
@@ -1105,11 +1131,7 @@ def api_firstboard_setup():
         # 【2026-11-26 修 P0-口径】zt_pool 是展示截断版（[:60]），zt_pool_all 才是全量。
         # 用截断版会把晚封的首板（11-26 实测漏掉 5 只首板）整只漏出首板雷达。
         zt = snap.get("zt_pool_all") or snap.get("zt_pool") or []
-        # 【2026-12-07 口径透明化】炸板池单独取出，只做风险提示，绝不并入评分排序：
-        # 炸板 = 封不住 = 买盘不足的反向信号，混进「推荐做哪一只」会污染结论
-        #（当日实例：万科A 14:17 封上 3.16 后炸板，用户以为雷达漏抓）。
-        zb = snap.get("zb_pool_all") or snap.get("zb_pool") or []
-        first, relay = [], []
+        first = []
         for x in zt:
             st = str(x.get("stat", ""))
             lb = x.get("lianban") or 1
@@ -1117,29 +1139,15 @@ def api_firstboard_setup():
             boards = int(m.group(2)) if m else lb
             if boards <= 1:                       # 只看首板，排除连板/接力
                 first.append(x)
-            else:
-                relay.append(x)
         import bottom_surge as _bs
         ranked = firstboard_setup.rank(first, lambda c: _bs.daily_k(c, n=40))
         strong = [r for r in ranked if r.get("verdict") == "强候选"]
         pick = strong[0] if strong else (ranked[0] if ranked else None)
-        broken = [{
-            "code": x.get("code"), "name": x.get("name"),
-            "pct": x.get("pct"), "break_count": x.get("break_count"),
-            "first_time": x.get("first_time"), "industry": x.get("industry"),
-            "amount_yi": x.get("amount_yi"),
-        } for x in zb]
-        broken.sort(key=lambda b: -(b.get("pct") or 0))
         return {
             "ok": True,
             "asof": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            # counts 是「口径对账」，解决「我明明看见涨停了却没显示」的疑问：
-            # 涨停 N 只里，首板 first 参与评分，连板 relay 归连板模块，炸板 broken 不评分
-            "counts": {"zt": len(zt), "first": len(first),
-                       "relay": len(relay), "broken": len(zb)},
             "zt_count": len(zt), "first_count": len(first),
-            "pick": pick, "ranked": ranked[:60], "ranked_total": len(ranked),
-            "broken": broken[:20], "broken_total": len(broken),
+            "pick": pick, "ranked": ranked[:12],
             "weights": {"trend": firstboard_setup.W_TREND, "flow": firstboard_setup.W_FLOW,
                         "volume": firstboard_setup.W_VOL, "setup": firstboard_setup.W_SETUP,
                         "seal": firstboard_setup.W_SEAL},
@@ -1539,6 +1547,630 @@ def api_position_watch():
         return jsonify({"mk": "position_watch", "state": "error",
                         "error": f"{type(e).__name__}: {e}", "rows": [], "events": [],
                         "seq": 0, "account": {}, "stats": {}})
+
+
+_PULSE_AUTO_SEEN = {}   # {(date, code)} 今日已自动生成过确认单的票（进程内幂等）
+
+
+def _pulse_auto_confirm(payload):
+    """「可打」→ 直接生成待确认买入单（用户口径 2026-12-12：不再止步排单池）。
+
+    纯逻辑在 pulse.auto_confirm（可单测），这里只注入落盘函数。
+    只在交易时段写（09:25–11:35 / 12:55–15:05，工作日），打板价 = trigger_price；
+    同一票每天只自动写一次；写库仍要人工在确认台点「买入」。
+    """
+    return pulse.auto_confirm(payload, build=intel_sentinel.build_confirm_items,
+                              seen=_PULSE_AUTO_SEEN)
+
+
+@app.route("/api/evo")
+def api_evo():
+    """进化环看板：事件样本 / 阈值建议 / 漏报解剖 / 因子区隔度。"""
+    try:
+        rep = json.loads(open(evo.REPORT, encoding="utf-8").read())
+    except Exception:
+        try:
+            rep = evo.build_report()
+        except Exception as e:
+            return jsonify({"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
+    rep["ok"] = True
+    rep["params"] = evo._load_json(evo.PARAMS, {}).get("params", {})
+    return jsonify(rep)
+
+
+@app.route("/api/evo/scan", methods=["POST"])
+def api_evo_scan():
+    """手动触发一次收盘结算 + 扫描（不改任何参数值）。"""
+    try:
+        n = sprite.instance().day_rows()
+        evo.save_day_snapshot(datetime.now().strftime("%Y%m%d"), n)
+        evo.tracker().flush()
+        st = evo.settle()
+        rep = evo.build_report()
+        return jsonify({"ok": True, "rows": len(n), "settle": st,
+                        "events": rep.get("events"), "advice": rep.get("advice")})
+    except Exception as e:
+        return jsonify({"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
+
+
+# 账本索引（2026-12-12 界面收敛）：界面只留盯盘/复盘，后台模块的账必须可查。
+_LEDGERS = [
+    ("signal_events.jsonl", "冲刺候选峰值留痕（进化燃料）", "sprite → evo"),
+    ("evo_report.json", "进化扫描：阈值建议/漏报解剖/因子区隔", "evo"),
+    ("evo_params.json", "可调参数当前值 + 建议值", "evo"),
+    ("emotion_history.jsonl", "情绪六件套日线（涨停/跌停/炸板/封板率/高度/分布）", "review_core"),
+    ("review_ledger.jsonl", "次日三池对账（命中率/错误类型）", "review_core.settle"),
+    ("signal_perf.json", "首板封板事件次日表现", "review_core"),
+    ("gene_board.json", "行业涨停家数历史", "review_core"),
+    ("intel_state.json", "情报池/关注池（情报哨兵转后台后的账）", "intel_sentinel"),
+    ("suggestion_state.json", "建议台账状态", "advisor/pulse"),
+    ("zt_strength_history.jsonl", "板块强度时序快照", "zt_board_stat"),
+    ("gate_history", "每日闸门快照（仓位/只数/连板上限）", "review_gate"),
+    ("review_plans", "次日三池计划（A/B/C + if-then）", "review_core.build_plan"),
+    ("reviews", "每日复盘稿", "review_core"),
+]
+
+
+def _ledger_row(name, desc, src):
+    rel = name
+    path = os.path.join(evo.DATA, rel)
+    if not os.path.exists(path):
+        return {"name": rel, "desc": desc, "src": src, "count": 0,
+                "updated": "", "kb": 0, "missing": True}
+    try:
+        if os.path.isdir(path):
+            fs = [f for f in os.listdir(path) if not f.startswith(".")]
+            count = len(fs)
+            mt = max([os.path.getmtime(os.path.join(path, f)) for f in fs] or [os.path.getmtime(path)])
+            kb = round(sum(os.path.getsize(os.path.join(path, f)) for f in fs) / 1024.0, 1)
+        elif path.endswith(".jsonl"):
+            count = 0
+            with open(path, encoding="utf-8") as f:
+                for _ in f:
+                    count += 1
+            mt = os.path.getmtime(path)
+            kb = round(os.path.getsize(path) / 1024.0, 1)
+        else:
+            data = json.loads(open(path, encoding="utf-8").read() or "{}")
+            if isinstance(data, dict):
+                inner = data.get("items") or data.get("codes") or data.get("params")
+                count = len(inner) if isinstance(inner, (dict, list)) else 1
+            elif isinstance(data, list):
+                count = len(data)
+            else:
+                count = 1
+            mt = os.path.getmtime(path)
+            kb = round(os.path.getsize(path) / 1024.0, 1)
+        return {"name": rel, "desc": desc, "src": src, "count": count,
+                "updated": datetime.fromtimestamp(mt).strftime("%m-%d %H:%M"),
+                "kb": kb, "missing": False}
+    except Exception as e:
+        return {"name": rel, "desc": desc, "src": src, "count": -1,
+                "updated": "", "kb": 0, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.route("/api/ledgers")
+def api_ledgers():
+    rows = [_ledger_row(*x) for x in _LEDGERS]
+    return jsonify({"ok": True, "rows": rows,
+                    "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "data_dir": evo.DATA})
+
+
+_PAN_INDEX = [("sh000001", "上证指数"), ("sz399001", "深证成指"), ("sz399006", "创业板指"),
+              ("sh000688", "科创50"), ("sh000300", "沪深300"), ("sh000852", "中证1000")]
+
+
+def _pan_index_rows():
+    """指数走新浪（东财 push2 在本机会被限频断连，实测 5 分钟内 3 次即 RemoteDisconnected）。
+
+    新浪一次返回沪深京全部指数，本地挑 6 条，带今开/昨收/最高/最低，
+    据此算分时强弱标签，给盯盘的人一句话定位今天环境。
+    """
+    import akshare as ak
+    d = ak.stock_zh_index_spot_sina()
+    m = {str(r["代码"]): r for _, r in d.iterrows()}
+    rows = []
+    for code, name in _PAN_INDEX:
+        r = m.get(code)
+        if r is None:
+            continue
+        price = float(r["最新价"]); prev = float(r["昨收"])
+        op = float(r["今开"]); hi = float(r["最高"]); lo = float(r["最低"])
+        pct = float(r["涨跌幅"])
+        open_gap = (op - prev) / prev * 100 if prev else 0
+        rng = (hi - lo) or 1e-9
+        pos = (price - lo) / rng
+        if pct >= 0.5 and open_gap <= 0.2 and pos > 0.6:
+            tag = "低开走强"
+        elif pct >= 0.5 and open_gap >= 0.3:
+            tag = "高开走强"
+        elif pct <= -0.5 and open_gap >= 0.2:
+            tag = "高开走弱"
+        elif pct <= -0.5 and pos < 0.4:
+            tag = "低开走弱"
+        elif abs(pct) < 0.3:
+            tag = "窄幅震荡"
+        else:
+            tag = "冲高回落" if pos < 0.45 else ("震荡走强" if price >= prev else "震荡走弱")
+        rows.append({"code": code, "name": name, "price": round(price, 2),
+                     "prev": round(prev, 2),
+                     "pct": round(pct, 2), "amount_yi": round(float(r["成交额"]) / 1e8),
+                     "open_gap": round(open_gap, 2), "pos": round(pos, 2), "tag": tag})
+    return rows
+
+
+def _pan_sector_rank(kind, n_top=6, n_bot=5):
+    """板块资金走同花顺即时榜（净额已是亿元），按净额排序取流入/流出两端。"""
+    import akshare as ak
+    fn = ak.stock_fund_flow_industry if kind == "hy" else ak.stock_fund_flow_concept
+    d = fn(symbol="即时")
+    rows = []
+    for _, r in d.iterrows():
+        try:
+            net = float(r["净额"])
+        except Exception:
+            continue
+        if net != net:
+            continue
+        try:
+            pct = round(float(r["行业-涨跌幅"]), 2)
+        except Exception:
+            pct = None
+        rows.append({"name": str(r["行业"]), "pct": pct, "net_yi": round(net, 2),
+                     "lead": str(r["领涨股"]) if r.get("领涨股") is not None else "",
+                     "lead_pct": round(float(r["领涨股-涨跌幅"]), 2)
+                                 if str(r.get("领涨股-涨跌幅")) not in ("None", "nan", "") else None})
+    rows.sort(key=lambda x: x["net_yi"], reverse=True)
+    return {"top": rows[:n_top], "bottom": rows[-n_bot:][::-1], "total": len(rows)}
+
+
+# ---- 指数迷你分时（2026-12-12） --------------------------------------------
+# sparkline 要的是「今天怎么走的」，所以必须在服务端持续采样：前端不打开页面也得有曲线。
+_PAN_HIST = {}
+_PAN_HIST_DAY = {"d": ""}
+
+
+def _pan_hist_push(rows):
+    today = datetime.now().strftime("%Y%m%d")
+    if _PAN_HIST_DAY["d"] != today:
+        _PAN_HIST.clear()
+        _PAN_HIST_DAY["d"] = today
+    mkey = datetime.now().strftime("%H%M")
+    for r in rows:
+        h = _PAN_HIST.setdefault(r["code"], [])
+        # 按分钟去重：前端轮询和 worker 采样可能撞在同一分钟，只保留该分钟最后价，避免锯齿
+        px = round(float(r["price"]), 2)
+        if h and h[-1][0] == mkey:
+            h[-1] = (mkey, px)
+        else:
+            h.append((mkey, px))
+        if len(h) > 700:
+            del h[:len(h) - 700]
+
+
+def _pan_index_block():
+    rows = _pan_index_rows()
+    _pan_hist_push(rows)
+    for r in rows:
+        # 全天曲线（每分钟 1 点，一天约 240 点）：要能看出「低开走强」的全程，不只最后一段
+        r["spark"] = [v for _, v in _PAN_HIST.get(r["code"], [])]
+    return rows
+
+
+_PAN_IDX_CACHE = {"at": 0.0, "rows": None}
+_PAN_SEC_CACHE = {}
+
+
+def _pan_index_cached():
+    """指数块缓存 25s：worker 采样与前端轮询共用，失败直接抛（要的是「这次没取到」，不是旧值）。"""
+    now = time.time()
+    if _PAN_IDX_CACHE["rows"] is not None and now - _PAN_IDX_CACHE["at"] < 25:
+        return _PAN_IDX_CACHE["rows"]
+    rows = _pan_index_block()
+    _PAN_IDX_CACHE["at"] = now
+    _PAN_IDX_CACHE["rows"] = rows
+    return rows
+
+
+def _pan_sector_cached(kind):
+    """板块资金缓存 180s：同花顺两个榜一次拉几百行，20s 刷一次纯属浪费。"""
+    now = time.time()
+    hit = _PAN_SEC_CACHE.get(kind)
+    if hit and now - hit["at"] < 180:
+        return hit["data"]
+    blk = _pan_sector_rank(kind)
+    _PAN_SEC_CACHE[kind] = {"at": now, "data": blk}
+    return blk
+
+
+def _pan_hist_save():
+    """采样落盘：重启 flask 不该丢掉当天的曲线（一天 240 点 × 6 指数，几十 KB）。"""
+    try:
+        d = Path(__file__).parent / "data" / "pan_hist"
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / (_PAN_HIST_DAY["d"] + ".json")
+        f.write_text(json.dumps(_PAN_HIST, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        print(f"[pan] 落盘失败: {e}")
+
+
+def _pan_hist_load():
+    try:
+        d = Path(__file__).parent / "data" / "pan_hist"
+        today = datetime.now().strftime("%Y%m%d")
+        f = d / (today + ".json")
+        if not f.exists():
+            return
+        raw = json.loads(f.read_text(encoding="utf-8"))
+        _PAN_HIST.clear()
+        for k, v in raw.items():
+            _PAN_HIST[k] = [(str(a), float(b)) for a, b in v]
+        _PAN_HIST_DAY["d"] = today
+        print(f"[pan] 恢复当日曲线 {len(_PAN_HIST)} 条（{today}）")
+    except Exception as e:
+        print(f"[pan] 恢复曲线失败: {e}")
+
+
+def _hk_core_worker():
+    """每天算一次港股核心资产位置（52 周高低 / 20 日线）。
+
+    10 只 × 5000 行日线 ≈ 7s，绝不能挂在请求路径上；写完文件接口只读缓存。
+    周末也跑（数据是上一个交易日，标签照样有参考价值）。
+    """
+    while True:
+        try:
+            today = datetime.now().strftime("%Y-%m-%d")
+            f = Path(__file__).parent / "data" / "hk_core_pos.json"
+            need = True
+            if f.exists():
+                try:
+                    if json.loads(f.read_text(encoding="utf-8")).get("date") == today:
+                        need = False
+                except Exception as e:
+                    print(f"[hk_core] 位置缓存解析失败，重算: {type(e).__name__}: {e}")
+            if need:
+                pos = overseas_fetcher.hk_core_positions()
+                if pos:
+                    f.write_text(json.dumps({"date": today, "rows": pos}, ensure_ascii=False),
+                                 encoding="utf-8")
+                    print(f"[hk_core] 位置已更新 {len(pos)} 只（{today}）")
+        except Exception as e:
+            print(f"[hk_core] 位置更新失败: {type(e).__name__}: {e}")
+        time.sleep(1800)
+
+
+def _pan_sample_worker():
+    """交易时段 30s 采一帧，其余时段 10 分钟一帧（只为了不断档，不空转）。"""
+    while True:
+        try:
+            now = datetime.now()
+            hm = now.hour * 60 + now.minute
+            in_sess = bool(now.weekday() < 5 and ((570 <= hm <= 690) or (780 <= hm <= 900)))
+            _PAN_IDX_CACHE["rows"] = None   # 强制这一帧真取一次
+            _pan_index_cached()
+            _pan_hist_save()
+        except Exception as e:
+            print(f"[pan] 采样失败: {type(e).__name__}: {e}")
+        time.sleep(30 if in_sess else 600)
+
+
+def _auction_worker():
+    """09:25 竞价撮合结束后抓一帧全 A，落盘 data/auction/YYYYMMDD.json。
+
+    【为什么必须留档】一只票今天能不能封住，09:25 竞价基本就定了：
+    浙大网新 600797 / 九安医疗 002432 竞价一字（开=涨停，换手 1.35%/0.67%）→ 全天没打开；
+    五洲新春 603667 竞价高开 +8.15%、冲板后炸板、换手 9% → 负反馈。
+    盘中「5 分钟涨幅」看不出这个差别，竞价快照是唯一证据，也是次日回测的输入。
+    """
+    while True:
+        try:
+            now = datetime.now()
+            hm = now.hour * 60 + now.minute + now.second / 60.0
+            d = Path(__file__).parent / "data" / "auction"
+            f = d / f"{now:%Y%m%d}.json"
+            if now.weekday() < 5 and 566 <= hm <= 578 and not f.exists():
+                rows, _at = md.get_full_rows()
+                out = {}
+                for r in (rows or []):
+                    pc = float(r.get("prev_close") or 0)
+                    op = float(r.get("open") or 0)
+                    if pc <= 0 or op <= 0:
+                        continue
+                    out[r["code"]] = {
+                        "name": r.get("name"), "open": op, "prev_close": pc,
+                        "open_pct": round((op - pc) / pc * 100, 2),
+                        "amount_yi": r.get("amount_yi"), "turnover": r.get("turnover"),
+                        "vol_ratio": r.get("vol_ratio"), "bid1_vol": r.get("bid1_vol"),
+                        "zt_price": r.get("zt_price"),
+                        "limit_open": bool(r.get("zt_price")) and abs(op - float(r["zt_price"])) < 0.011,
+                    }
+                if out:
+                    d.mkdir(exist_ok=True)
+                    f.write_text(json.dumps({"date": now.strftime("%Y-%m-%d"),
+                                             "at": now.strftime("%H:%M:%S"),
+                                             "rows": out}, ensure_ascii=False), encoding="utf-8")
+                    one = sum(1 for v in out.values() if v["limit_open"])
+                    print(f"[auction] 竞价快照已落盘 {len(out)} 只（一字/准一字 {one} 只）")
+        except Exception as e:
+            print(f"[auction] 快照失败: {type(e).__name__}: {e}")
+        time.sleep(15)
+
+
+def _pan_build():
+    """盯盘页「大盘 · 板块资金」：指数 6 条 + 行业/概念资金流入流出榜。
+
+    板块资金比涨幅有用：涨幅是结果，资金是过程。净流入持续为正而涨幅落后的板块，
+    是第二天接力候选；净流出但涨幅居前的，是出货。
+    """
+    out = {"ts": datetime.now().strftime("%H:%M:%S"), "index": [], "sector": {}}
+    try:
+        out["index"] = _pan_index_cached()
+    except Exception as e:
+        out["index_err"] = f"{type(e).__name__}: {e}"
+    for k in ("hy", "gn"):
+        try:
+            out["sector"][k] = _pan_sector_cached(k)
+        except Exception as e:
+            out["sector"][k] = {"top": [], "bottom": [], "err": f"{type(e).__name__}: {e}"}
+    return out
+
+
+@app.route("/api/market_pan")
+def api_market_pan():
+    """盯盘页顶部：大盘指数 + 板块资金流。60s 缓存，失败回吐上一次。"""
+    return _cached("market_pan", 20, _pan_build)
+
+
+_OVERSEAS_NOISE = ("辞职", "大选", "竞选", "约谈", "表态", "称将", "民调", "枪击", "坠机", "地震")
+
+
+@app.route("/api/us_overnight")
+def api_us_overnight():
+    """隔夜美股：板块 ETF + 龙头 + A 股映射。一天只变一次（美股收盘后），5 分钟缓存足够。"""
+    return _cached("us_overnight", 300, overseas_fetcher.us_overnight)
+
+
+def _intel_pool():
+    """情报哨兵的全量快讯池。
+
+    snapshot() 只给最近 40 条（self._items[:40]），而「阿里平头哥」「港股 IPO」这类
+    隔夜/盘后的关键消息，到第二天开盘早被挤出 40 条了。所以这里合并落盘文件
+    data/intel_state.json（全量 200+），按正文去重。
+    """
+    pool, seen = [], set()
+    try:
+        for it in (intel_sentinel.instance().snapshot().get("items") or []):
+            k = str(it.get("title") or it.get("text") or "")[:60]
+            if k and k not in seen:
+                seen.add(k)
+                pool.append(it)
+    except Exception as e:
+        print(f"[hk_core] 内存快讯池不可用: {type(e).__name__}: {e}")
+    try:
+        d = json.loads((Path(__file__).parent / "data" / "intel_state.json").read_text(encoding="utf-8"))
+        for it in (d.get("items") or []):
+            k = str(it.get("title") or it.get("text") or "")[:60]
+            if k and k not in seen:
+                seen.add(k)
+                pool.append(it)
+    except Exception as e:
+        print(f"[hk_core] 落盘快讯池不可用: {type(e).__name__}: {e}")
+    return pool
+
+
+def _hk_core_news(n=3):
+    """港股核心资产相关快讯：阿里/腾讯/平头哥/通义/混元…（复用情报哨兵，不新开源）。"""
+    kws = getattr(config, "HK_CORE_NEWS_KEYWORDS", [])
+    out = []
+    for it in _intel_pool():
+        t = str(it.get("title") or "") + " " + str(it.get("text") or "")
+        hit = [k for k in kws if k in t]
+        if not hit:
+            continue
+        out.append({"text": (it.get("title") or it.get("text") or "")[:80],
+                    "hit": hit[0], "level": int(it.get("level") or 1),
+                    "at": it.get("first_seen") or it.get("time") or ""})
+    # 只留最近两天的：老新闻挂在「核心资产」下面会误导成今天有催化
+    d0 = datetime.now()
+    ok_days = {d0.strftime("%m-%d"), (d0 - timedelta(days=1)).strftime("%m-%d")}
+    keep = [x for x in out if not x.get("at") or str(x["at"])[:5] in ok_days]
+    keep.sort(key=lambda x: (-x["level"], x["at"]))
+    return keep[:n]
+
+
+def _hk_core_build():
+    d = overseas_fetcher.hk_core()
+    d["news"] = _hk_core_news()
+    return d
+
+
+@app.route("/api/hk_core")
+def api_hk_core():
+    """港股核心资产（腾讯/阿里/小米…）：实时涨跌 + 52 周回撤 + 20 日线位置。60s 缓存。"""
+    return _cached("hk_core", 60, _hk_core_build)
+
+
+@app.route("/api/hk_solo")
+def api_hk_solo():
+    """港股独立标的：A 股买不到的新经济票，无涨跌停。与 A 股同开，60s 缓存。"""
+    return _cached("hk_solo", 60, overseas_fetcher.hk_solo)
+
+
+@app.route("/api/overseas")
+def api_overseas():
+    """隔夜外盘「消息」→ A股开盘策略线索（2026-12-12）。
+
+    港美股实时行情模块已撤：实时报价对打板没用，有用的是「隔夜发生了什么」——
+    纳指/费半怎么收的、美联储说什么、有没有新一轮制裁或出口管制、港股中概怎么走。
+    这里不新开数据源，直接复用情报哨兵的快讯池，按 geo==us 或外盘关键词筛，
+    再按 level 降序给 6 条 + 题材映射，给指令台当开盘前的策略背景。
+    """
+    if not getattr(config, "OVERSEAS_NEWS_ENABLED", False):
+        return jsonify({"ok": True, "enabled": False, "items": [], "themes": [], "count": 0})
+    try:
+        snap = intel_sentinel.instance().snapshot()
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}",
+                        "items": [], "themes": [], "count": 0})
+    kws = getattr(config, "OVERSEAS_NEWS_KEYWORDS", [])
+    picked = []
+    for it in (snap.get("items") or []):
+        text = str(it.get("text") or "") + " " + str(it.get("title") or "")
+        # 只认「命中策略关键词」这条，不认 geo==us：geo 判的是"提到美国"，
+        # 会把"以驻美大使辞职""鲁比奥将离职"这类纯政治八卦全带进来（实测 4/6 是噪音）。
+        if not any(k in text for k in kws):
+            continue
+        if any(k in text for k in _OVERSEAS_NOISE):
+            continue
+        picked.append({
+            "text": (it.get("title") or it.get("text") or "")[:90],
+            "themes": it.get("themes") or [],
+            "level": int(it.get("level") or 1),
+            "direction": it.get("direction") or "",
+            "at": it.get("first_seen") or it.get("time") or "",
+            "source": it.get("source_name") or "",
+        })
+    picked.sort(key=lambda x: (-x["level"], x["at"]), reverse=False)
+    top = picked[:6]
+    counter = {}
+    for x in top:
+        for t in x["themes"]:
+            counter[t] = counter.get(t, 0) + 1
+    themes = [{"name": k, "n": v}
+              for k, v in sorted(counter.items(), key=lambda kv: -kv[1])[:6]]
+    return jsonify({"ok": True, "enabled": True, "count": len(picked), "items": top,
+                    "themes": themes,
+                    "ts": datetime.now().strftime("%H:%M:%S")})
+
+
+@app.route("/api/pulse")
+def api_pulse():
+    """盘中指令台（2026-12-12）：每只涨停票一条可执行结论。
+
+    回答三件事：凭什么涨（题材几家/快讯几条/昨日龙虎榜谁买）、现在能不能打
+    （几板/封得多早/封单多厚/板块地位）、打完盯什么（触发价/止损/失效条件）。
+    输入全是已就绪的内存快照 + 本地龙虎榜缓存，单次组装毫秒级，面板可 30s 轮询。
+    """
+    try:
+        snap = md.snapshot()
+        brank_snap = brank.snapshot()
+        groups_theme = _build_zt_theme_groups(snap, brank_snap)
+        groups_ind = _build_zt_board_groups(snap, brank_snap)
+        stage = None
+        try:
+            stage = (mood_engine.cycle_judge(md) or {}).get("stage")
+        except Exception as e:
+            print(f"[pulse] 情绪阶段判定失败，指令台不叠阶段闸门: {type(e).__name__}: {e}")
+        cap = None
+        try:
+            import review_gate
+            cap = (review_gate._POLICY.get(stage) or (None,))[0]
+        except Exception as e:
+            print(f"[pulse] 复盘闸门仓位 cap 读取失败，按不限额处理: {type(e).__name__}: {e}")
+        prev_map, prev_date = pulse.load_prev_counts()
+        payload = pulse.build(snap, groups_theme, groups_ind,
+                              heat=nc.heat(), lhb=pulse.load_lhb(),
+                              stage=stage, cap=cap,
+                              prev_map=prev_map, prev_date=prev_date)
+        # 卖出侧：在 position_watch 的个股结论上叠一层板块环境裁决
+        try:
+            pw = pwatch.snapshot() or {}
+            payload["positions"] = pulse.build_positions(
+                pw.get("rows") or [], groups_theme, groups_ind, prev_map, prev_date)
+            payload["positions_asof"] = pw.get("asof")
+        except Exception as e:
+            payload["positions"] = []
+            payload["positions_err"] = f"{type(e).__name__}: {e}"
+        # 可打 → 直接落待确认买入单（盘中每票每天一次，幂等）
+        try:
+            n, codes = _pulse_auto_confirm(payload)
+            payload["auto_confirmed"] = n
+            payload["auto_confirm_codes"] = sorted(set(codes) | set(
+                getattr(api_pulse, "_codes_today", set())))
+            api_pulse._codes_today = set(payload["auto_confirm_codes"])
+        except Exception as e:
+            payload["auto_confirmed"] = 0
+            payload["auto_confirm_err"] = f"{type(e).__name__}: {e}"
+        return jsonify(payload)
+    except Exception as e:
+        return jsonify({"error": f"{type(e).__name__}: {e}",
+                        "items": [], "fade": [], "hot": [], "counts": {}})
+
+
+@app.route("/api/pulse/confirm", methods=["POST"])
+def api_pulse_confirm():
+    """把「可打」变成待确认买入单（2026-12-12）。
+
+    用户口径：可打不再止步于排单池，要直接落一张待确认买入单，
+    确认台点「买入」即写 50 万模拟盘。这里只写本地 pending 文件，不碰任何外部通道。
+    """
+    d = request.get_json(silent=True) or {}
+    code = str(d.get("code") or "").strip()
+    name = str(d.get("name") or "").strip()
+    if not code:
+        return jsonify({"ok": False, "error": "code 必填"})
+    try:
+        px = float(d.get("price") or 0)
+    except Exception:
+        px = 0.0
+    if px <= 0:
+        return jsonify({"ok": False, "error": "price 无效"})
+    item, err = intel_sentinel.build_confirm_items(
+        code=code, name=name or theme_index.instance().name_of(code) or code,
+        price=px, theme=str(d.get("theme") or ""), why=str(d.get("why") or "指令台可打"),
+        source="盘中指令台", lots=d.get("lots"))
+    if err:
+        return jsonify({"ok": False, "error": err})
+    return jsonify({"ok": True, "item": item,
+                    "hint": "已生成待确认买入单，确认台点「买入」写库"})
+
+
+@app.route("/api/intel")
+def api_intel():
+    """情报哨兵（2026-12-12）：消息流 / 题材线索 / 关注池 / 今日加速信号。"""
+    try:
+        return jsonify(intel_sentinel.instance().snapshot(md))
+    except Exception as e:
+        return jsonify({"error": f"{type(e).__name__}: {e}",
+                        "items": [], "clues": [], "watch": [], "signals": []})
+
+
+@app.route("/api/intel/watch", methods=["POST"])
+def api_intel_watch():
+    """手动维护关注池：action=add / remove。"""
+    d = request.get_json(silent=True) or {}
+    action = d.get("action")
+    code = str(d.get("code") or "").strip()
+    if not code or action not in ("add", "remove"):
+        return jsonify({"ok": False, "error": "参数缺失或 action 非法"})
+    try:
+        s = intel_sentinel.instance()
+        if action == "add":
+            ok, msg = s.watch_add(code, str(d.get("name") or ""),
+                                  str(d.get("theme") or ""), md)
+        else:
+            ok, msg = s.watch_remove(code), "已移出关注"
+        return jsonify({"ok": bool(ok), "msg": msg})
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}"})
+
+
+@app.route("/api/intel/sealed/run", methods=["POST"])
+def api_intel_sealed_run():
+    """手动触发一次竞价一字/封板扫描（正常情况下 _loop 09:25-09:45 自动跑一次）。
+
+    用于盘中补跑/复盘验证：已封板票 → 涨停价排队单 + 同题材替代观察。
+    """
+    try:
+        intel_sentinel.instance().sealed_tick(md, force=True)
+        snap = intel_sentinel.instance().snapshot(md)
+        seal = [x for x in (snap.get("signals") or []) if x.get("kind") == "seal"]
+        return jsonify({"ok": True, "seal_signals": len(seal),
+                        "subs": [w.get("name") for w in (snap.get("watch") or [])
+                                 if w.get("state") == "sub"]})
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}"})
 
 
 @app.route("/api/review")
@@ -2273,6 +2905,12 @@ def api_health():
     except Exception as e:
         out["suppressed_exceptions"] = {"error": f"{type(e).__name__}: {e}"}
     try:
+        # 已知降级单独列出（如当日确认单缺失 → 卖出建议漏执行检测本期不完整）。
+        # 混在 suppressed_exceptions 计数里只能看到数字，看不出是哪项能力失效了。
+        out["degraded"] = log_util.degraded_state()
+    except Exception as e:
+        out["degraded"] = {"error": f"{type(e).__name__}: {e}"}
+    try:
         import review_gate
         out["gate"] = review_gate.health() if hasattr(review_gate, "health") else "n/a"
     except Exception as e:
@@ -2346,13 +2984,29 @@ if __name__ == "__main__":
     print("  Ctrl+C 退出")
     print("=" * 56)
     md.start()
-    adv.start()   # ADR-0020：盘中自动跑 advisor（窗口不依赖用户打开工作台触发）
-    hk.start()
-    us.start()
-    fut.start()
-    fut_strategy.start()   # M5：期货策略（K线缓存线程）
+    if getattr(config, "ADVISOR_AUTO", False):
+        adv.start()   # ADR-0020：盘中自动跑 advisor（窗口不依赖用户打开工作台触发）
+    else:
+        print("[boot] advisor 盘中线程已关闭（ADVISOR_AUTO=False）：复盘改从 pulse/pwatch 取数")
+    if getattr(config, "MULTI_MARKET_ENABLED", True):
+        hk.start()
+        us.start()
+    else:
+        print("[boot] 多市场线程已关闭（MULTI_MARKET_ENABLED=False）")
+    _rotate_logs()
+    if getattr(config, "FUTURES_ENABLED", False):
+        fut.start()
+        fut_strategy.start()   # M5：期货策略（K线缓存线程）
+    else:
+        print("[boot] 期货线程已关闭（FUTURES_ENABLED=False）：界面无入口，省 3 个常驻线程")
+    threading.Thread(target=_hk_core_worker, name="hk-core", daemon=True).start()
+    threading.Thread(target=_auction_worker, name="auction", daemon=True).start()
+    _pan_hist_load()
+    threading.Thread(target=_pan_sample_worker, name="pan-sample", daemon=True).start()
+    threading.Thread(target=_evo_close_worker, name="evo-close", daemon=True).start()
     lk.start()
-    fadv.start()   # M6：期货超短顾问（主力探测+实时/分时+快讯线程）
+    if getattr(config, "FUTURES_ENABLED", False):
+        fadv.start()   # M6：期货超短顾问（主力探测+实时/分时+快讯线程）
     brank.start()  # M7：板块榜（腾讯官方涨速 → 短线精灵板块/概念涨速事件）
     board_watch.instance().start()  # 2026-12-01：排单打板盯盘线程（无排单时空转，零开销）
     tboard.start()  # M10：细分题材反向索引（缓存命中则跳过，失败降级行业兜底）
@@ -2360,5 +3014,7 @@ if __name__ == "__main__":
     bottom_radar.instance().warm()  # 体检剩余项：预热慢接口，首个请求不再阻塞 13s
     pwatch.start() # M9：持仓实时跟踪（交易时段逐帧评估 50 万模拟盘持仓 → 分层建议+异动）
     gjd.start()    # 2026-11-06：GJD 宽基 ETF 资金面（国家队是否放量买入）
+    theme_index.instance().start()          # 2026-12-12：题材索引（缓存过期才重建）
+    intel_sentinel.instance().start(md)     # 2026-12-12：情报哨兵（消息→关注池→加速→确认单）
     app.run(host=config.HOST, port=config.PORT,
             debug=False, threaded=True, use_reloader=False)

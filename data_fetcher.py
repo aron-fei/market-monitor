@@ -230,6 +230,7 @@ class MarketData:
 
         self.indices = []            # 指数列表
         self.sectors = []            # 板块列表（含涨速字段）
+        self.sectors_source = ""     # 板块口径：em=东财实时 / ths=同花顺回落 / ""=暂无
         self.concepts = []           # 概念板块（题材粒度，光模块/CPO 等）
         self.zt_pool = []            # 涨停池
         self.dt_pool = []            # 跌停池
@@ -405,58 +406,94 @@ class MarketData:
             self.last_update["concepts"] = datetime.now()
         return rows
 
-    # ---------------- 板块（东财实时口径，2026-12-08 起） ----------------
+    # ---------------- 板块（同花顺） ----------------
     def fetch_sectors(self):
-        """行业板块行情：改为东财全市场实时快照聚合（em_snapshot.sector_board）。
-
-        原实现用同花顺 `stock_board_industry_summary_ths()`，**盘中 pct 不刷新**（涨速列恒为
-        `--`），已无法支撑用户「实时掌握全局板块资金」的用法。新口径每轮拉一次全 A 快照
-        （5224 只约 4 秒，45 秒缓存），本地按行业聚合，字段照旧，另加 zt_count / amount。
+        """板块口径（2026-12-10 合并家里版）：
+        优先东财全市场实时快照 —— 涨幅/涨速/主力净流入/涨停家数都是实时的，
+        一次批量拉全 A（45s 缓存）再本地聚合，比同花顺逐板块接口更省资源；
+        东财不可用时（公司网封 push2 / 断连）回落同花顺 summary，功能不中断。
         """
+        rows, src = [], ""
+        try:
+            rows = self._fetch_sectors_em()
+            src = "em" if rows else ""
+        except Exception as e:
+            print(f"[sector] 东财口径失败，回落到同花顺: {type(e).__name__}: {e}")
+            rows, src = [], ""
+        if not rows:
+            try:
+                rows = self._fetch_sectors_ths()
+                src = "ths"
+            except Exception as e:
+                print(f"[sector] 同花顺口径也失败: {type(e).__name__}: {e}")
+                rows = []
+        rows.sort(key=lambda x: -x["pct"])
+        with self.lock:
+            self.sectors = rows
+            self.sectors_source = src
+            self.last_update["sectors"] = datetime.now()
+            # 给每个一级行业加"代表题材"列（精选硬编码：ths 概念没盘中数据，关键词匹配不准）
+            for s in rows:
+                s["representative_concepts"] = INDUSTRY_CONCEPT_MAP.get(s["name"], [])
+
+    def _fetch_sectors_em(self):
+        """东财实时行业榜 → 工作台既有字段（name/pct/amount/net_inflow/up/down/leader/speed_1m）。"""
         import em_snapshot
         boards = em_snapshot.sector_board()
         if not boards:
             return []
+        out = []
+        for b in boards:
+            lead = (b.get("top_pct") or b.get("leaders") or [{}])[0]
+            out.append({
+                "name": b["plate"], "pct": round(float(b["pct"]), 2),
+                "amount": float(b.get("amount") or 0.0),                 # 亿
+                "net_inflow": round(float(b.get("netin") or 0.0) / 1e8, 2),  # 亿
+                "up_count": int(b.get("up") or 0), "down_count": int(b.get("down") or 0),
+                "leader": str(lead.get("name") or ""),
+                "leader_pct": float(lead.get("pct") or 0.0),
+                "speed_1m": b.get("speed"),        # 成交额加权分钟涨速（%），真实实时值
+                "speed_5m": None,
+                "zt_count": int(b.get("zt") or 0),  # 板块内涨停家数（打板看这个）
+            })
+        return out
+
+    def _fetch_sectors_ths(self):
+        df = ak.stock_board_industry_summary_ths()
+        now = time.time()
+        # 非交易时段（午休/收盘/盘前）：同花顺返回的涨跌幅是上次收盘的冻结快照，
+        # 相邻两帧差分恒为 0，毫无参考价值，直接把涨速置空让前端显示「--」
         mkt_status, _ = market_status()
         in_trading = (mkt_status == "trading")
-        now = time.time()
         rows = []
-        for b in boards:
-            lead = (b.get("top_pct") or [{}])[0]
+        for _, r in df.iterrows():
             rows.append({
-                "name": b["plate"],
-                "pct": float(b["pct"]),
-                "amount": float(b.get("amount") or 0.0),      # 亿
-                "net_inflow": round(b["netin"] / 1e8, 2),     # 亿
-                "up_count": int(b["up"]),
-                "down_count": int(b.get("down") or 0),
-                "leader": str(lead.get("name") or "--"),
-                "leader_pct": float(lead.get("pct") or 0.0),
-                "zt_count": int(b.get("zt") or 0),
-                "speed_em_5m": float(b.get("speed") or 0.0),  # 东财分钟涨速（成交额加权）
-                "leaders": b.get("leaders") or [],
+                "name": str(r["板块"]),
+                "pct": float(r["涨跌幅"]),
+                "amount": float(r["总成交额"]),      # 亿
+                "net_inflow": float(r["净流入"]),     # 亿
+                "up_count": int(r["上涨家数"]),
+                "down_count": int(r["下跌家数"]),
+                "leader": str(r["领涨股"]),
+                "leader_pct": float(r["领涨股-涨跌幅"]) if r["领涨股-涨跌幅"] != "-" else 0.0,
             })
         pct_map = {r["name"]: r["pct"] for r in rows}
+        # 先取上一帧涨速（用更新前的历史），再写入新快照
         speeds = self._tracker.speed(pct_map, ts=now)
         self._tracker.update(now, pct_map)
         for r in rows:
             sp = speeds.get(r["name"], {})
-            sp1, sp5 = sp.get(60), sp.get(300)
-            # 东财 pct 每轮真实刷新，差分涨速首次可用；非交易时段仍置空避免误导
-            r["speed_1m"] = sp1 if in_trading else None
-            r["speed_5m"] = sp5 if in_trading else None
-        rows.sort(key=lambda x: -x["pct"])
-        with self.lock:
-            self.sectors = rows
-            self.last_update["sectors"] = datetime.now()
-            for s in rows:
-                _k = s["name"].rstrip("ⅡⅢ")
-                s["representative_concepts"] = (INDUSTRY_CONCEPT_MAP.get(s["name"])
-                                                or INDUSTRY_CONCEPT_MAP.get(_k) or [])
+            sp1 = sp.get(60)
+            sp5 = sp.get(300)
+            # 同花顺 stock_board_industry_summary_ths() 在盘中 pct 不更新（数据源限制），
+            # 计算出来的涨速恒为 0 无参考价值，统一置空让前端显示「--」并提示
+            if not in_trading or sp1 == 0:
+                sp1 = None
+            if not in_trading or sp5 == 0:
+                sp5 = None
+            r["speed_1m"] = sp1
+            r["speed_5m"] = sp5
         return rows
-
-
-
 
     # ---------------- 涨停/跌停/炸板池 ----------------
     def fetch_pools(self):
@@ -499,11 +536,6 @@ class MarketData:
                     "pct": round(float(r["涨跌幅"]), 2),
                     "speed": r.get("涨速", None),
                     "break_count": int(r["炸板次数"]),
-                    # 【2026-12-07】补首封时间：首板雷达「炸板池」区要回答
-                    # 「几点封的、什么时候炸的」（当日万科 14:17 封 3.16 后炸）
-                    "first_time": str(r.get("首次封板时间") or ""),
-                    "last_time": str(r.get("最后封板时间") or ""),
-                    "limit_price": round(float(r.get("涨停价") or 0), 2),
                     "amount_yi": round(float(r["成交额"]) / 1e8, 2),
                     "industry": str(r["所属行业"]),
                 })
@@ -949,6 +981,7 @@ class MarketData:
                 "status_text": status_text,
                 "indices": self.indices,
                 "sectors": self.sectors,
+                "sectors_source": self.sectors_source,   # em/ths：前端提示板块口径
                 "concepts": self.concepts,
                 # 【2026-11-26 修 P0-口径】zt_pool / zb_pool 是**展示用截断版**（[:60]/[:40]），
                 # zt_count / zb_count 是**全量计数** —— 两者不是同一口径。

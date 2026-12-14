@@ -25,6 +25,7 @@ from pathlib import Path
 
 import requests
 
+import config
 import mood_engine
 
 BASE = Path(__file__).parent
@@ -563,9 +564,10 @@ def discipline(md, adv=None):
 
     # b) 执行缺口：卖出信号未执行
     try:
-        d = json.loads((BASE.parent / "reports" / f"pending_sell_confirm_{date.today().isoformat()}.json")
+        d = json.loads((config.REPORTS_DIR / f"pending_sell_confirm_{date.today().isoformat()}.json")
                        .read_text(encoding="utf-8"))
         pend = [i for i in (d.get("items") or []) if not i.get("actual_sell")]
+        log_util.clear_degrade("review_deep.pending_sell_confirm")
         for i in pend:
             violations.append({
                 "kind": "漏执行", "level": 4,
@@ -577,13 +579,20 @@ def discipline(md, adv=None):
                         f"（现价 {i.get('price')}），卖出通道不通",
             })
 
+    except FileNotFoundError:
+        # 当日没有卖出建议时，确认单本就不存在 —— 这是正常情况。
+        # 但「卖出建议漏执行检测」这条能力此时是**缺失**的，必须显式登记降级，
+        # 否则它会静默消失，只在 suppressed 计数里留痕，界面上看不出来。
+        pend = []
+        log_util.degrade("review_deep.pending_sell_confirm",
+                         "缺少当日卖出确认单，卖出建议漏执行检测本期不完整")
     except Exception as _e:
         log_util.quiet_warn("review_deep.py:575", _e)
 
 
     # c) 追高度：近期买入价 vs 买入当日最高价
     bt = None
-    for cand in (BASE.parent / "reports" / "backtest_database.json",):
+    for cand in (config.REPORTS_DIR / "backtest_database.json",):
         if cand.exists():
             try:
                 bt = json.loads(cand.read_text(encoding="utf-8"))
@@ -648,7 +657,7 @@ def discipline(md, adv=None):
     try:
         import glob
         seen = {}
-        for fp in glob.glob(str(BASE.parent / "reports" / f"order_plan_*_{date.today().isoformat().replace('-', '')}.json")):
+        for fp in glob.glob(str(config.REPORTS_DIR / f"order_plan_*_{date.today().isoformat().replace('-', '')}.json")):
             try:
                 o = json.loads(open(fp, encoding="utf-8").read())
             except Exception:

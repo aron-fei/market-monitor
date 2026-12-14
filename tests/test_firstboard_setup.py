@@ -88,6 +88,9 @@ def test_rank_today():
         print("[SKIP] 今日实况:", d.get("error"))
         return
     ranked = d.get("ranked") or []
+    if not d.get("first_count"):
+        print("[SKIP] 今日实况：涨停池为空（周末或收盘后），无首板可排")
+        return
     assert d.get("first_count", 0) > 0
     assert ranked and all("score" in r for r in ranked)
     scores = [r["score"] for r in ranked]

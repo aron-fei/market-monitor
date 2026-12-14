@@ -103,20 +103,18 @@ function renderSectors(sectors, N) {
   const bottom = isDefault ? sorted.slice(-4).reverse() : [];
 
   const tb = $("tbl-sector-pct").querySelector("tbody");
-  const yi = (v) => (v == null ? "--" : (v >= 0 ? "+" : "") + Number(v).toFixed(1));
   const row = (s) => `
     <tr>
       <td class="name-cell">${esc(s.name)}</td>
       <td class="${pctCls(s.pct)}">${fmtPct(s.pct)}</td>
-      <td>${s.speed_1m != null ? speedChip(s.speed_1m) : (s.speed_em_5m ? `<span class="c-dim">${Number(s.speed_em_5m).toFixed(2)}</span>` : "--")}</td>
-      <td class="${pctCls(s.net_inflow)}" title="东财主力净流入（亿）">${yi(s.net_inflow)}</td>
-      <td class="${s.zt_count ? "up" : "c-dim"}">${s.zt_count || 0}</td>
+      <td>${speedChip(s.speed_1m)}</td>
+      <td class="${pctCls(s.net_inflow)}">${fmtPct(s.net_inflow)}</td>
       <td class="c-dim">${esc(s.leader)} <span class="${pctCls(s.leader_pct)}">${fmtPct(s.leader_pct)}</span></td>
     </tr>`;
   let html = "";
   top.forEach(s => html += row(s));
   if (bottom.length) {
-    html += `<tr><td colspan="6" class="c-dim" style="text-align:center;padding:2px">······ 跌幅居前 ······</td></tr>`;
+    html += `<tr><td colspan="5" class="c-dim" style="text-align:center;padding:2px">······ 跌幅居前 ······</td></tr>`;
     bottom.forEach(s => html += row(s));
   }
   tb.innerHTML = html;

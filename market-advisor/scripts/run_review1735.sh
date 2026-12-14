@@ -53,6 +53,19 @@ RC=${pipestatus[1]}
 if [ "$RC" = "0" ] && [[ " $* " == *" --selftest "* ]]; then
   print -r -- "===== $(date '+%F %T') 自检通过（未产出报告）=====" | tee -a "$LOG"
 elif [ "$RC" = "0" ]; then
+  # 复盘闭环补刀（2026-12-12）：龙虎榜 17:35 才披露，15:12 那轮 review_core 的 C 池
+  # 必然是空的。这里用「已披露的龙虎榜」重跑一次三池计划，同日文件覆盖，
+  # 把事件池（净买榜）补齐 —— 否则 C 池永远只有 A/B 两池在跑。
+  _rc_date="$(date +%Y%m%d)"
+  case " $* " in *" --date "*) _rc_date="$(print -r -- "$*" | sed -n 's/.*--date \([0-9]\{8\}\).*/\1/p')" ;; esac
+  [ -z "$_rc_date" ] && _rc_date="$(date +%Y%m%d)"
+  # 龙虎榜体检（2026-12-12）：分档算"净买多少才值得跟"，日报第六节引用。
+  # 放在补 C 池之前，同一份龙虎榜数据只取一次；失败不阻断后续步骤。
+  print -r -- "----- $(date '+%F %T') 龙虎榜体检（分档期望值）-----" | tee -a "$LOG"
+  "$PY" -u lhb_profile.py --days 20 2>&1 | tee -a "$LOG"
+  print -r -- "----- $(date '+%F %T') 复盘闭环：用龙虎榜补 C 池（源日期 $_rc_date）-----" | tee -a "$LOG"
+  "$PY" -u review_core.py --plan "$_rc_date" 2>&1 | tee -a "$LOG"
+  print -r -- "----- $(date '+%F %T') C 池补齐结束 rc=${pipestatus[1]} -----" | tee -a "$LOG"
   print -r -- "===== $(date '+%F %T') 完成（battle_plan_latest.json 已刷新）=====" | tee -a "$LOG"
 else
   print -r -- "===== $(date '+%F %T') 失败 rc=$RC =====" | tee -a "$LOG"

@@ -80,6 +80,15 @@ def add(code, name="", scope="short"):
     if not code.isdigit() or len(code) != 6:
         raise ValueError("股票代码须为 6 位数字")
     scope = "trend" if str(scope or "").strip().lower() == "trend" else "short"
+    # 【2026-12-09 修】前端只传 code 时 name 会落成 code 本身，报告里就出现
+    # 「688820 688820」这种名字（trend_research 读到 name==code 原样输出）。
+    # 写库前按代码补一次简称；只有真取不到才退回 code。
+    name = str(name or "").strip()
+    if not name or name == code:
+        try:
+            name = (_quote_one(code) or {}).get("name") or name
+        except Exception as _e:
+            log_util.quiet_warn("watchlist.py:add 补名称", _e)
     with LOCK:
         items = _load()
         if any(i["code"] == code for i in items):

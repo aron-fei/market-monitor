@@ -357,19 +357,21 @@ def _account_review(adv):
             log_util.quiet_warn("review.py:291", _e)
 
     else:
-        # 盘中：用 advisor 实时信号
+        # 2026-12-12：advisor 盘中线程已关，卖出侧改从「持仓盯盘」（position_watch）取，
+        # 它每帧算出的 action 才是真正会落到待确认卖单上的东西；没有持仓时整段跳过。
         try:
-            advd = adv.advise()
-            for r in (advd.get("exit") or {}).get("rows", []):
-                if r.get("signal") == "sell":
-                    sell_rows.append({"name": r.get("name"), "code": r.get("code"),
-                                      "pct": r.get("pct"), "advice": r.get("advice"),
-                                      "scope": r.get("scope")})
-                elif r.get("signal") == "reduce":
-                    reduce_rows.append({"name": r.get("name"), "code": r.get("code"),
-                                        "pct": r.get("pct"), "advice": r.get("advice"),
-                                        "scope": r.get("scope")})
-
+            import position_watch as _pwatch
+            pw = _pwatch.instance().snapshot() or {}
+            for r in (pw.get("rows") or []):
+                act = str(r.get("action") or "")
+                item = {"name": r.get("name"), "code": r.get("code"),
+                        "pct": r.get("pct"),
+                        "advice": r.get("action_label") or act,
+                        "scope": "持仓盯盘"}
+                if act == "SELL_ALL":
+                    sell_rows.append(item)
+                elif act == "SELL_HALF":
+                    reduce_rows.append(item)
         except Exception as _e:
             log_util.quiet_warn("review.py:306", _e)
 

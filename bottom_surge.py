@@ -69,19 +69,26 @@ UA = {
 # 阈值集中配置（改这里即可调整全盘行为；--explore 用于实测校准）
 # ---------------------------------------------------------------------------
 # —— 粗筛层：实时快照即可判定，用来把 5200 只压到几十只 ——
-PCT_LO, PCT_HI = 1.0, 7.5      # 当日涨幅区间（下限排除阴跌，上限排除追高/涨停）
+# 【2026-12-01 放开】用户反馈万科A/中国稀土/北方稀土漏报：
+#   · PCT_HI 7.5→9.8：纳入「临板」（冲板中 +8~9% 未封死）阶段；封死涨停(≥9.9%)仍排除
+#     —— 底部放量通道是现价买入，封死的票买不进，封板提醒归短线精灵（首板封板+板块脉冲）。
+#   · MV_HI 800→3000：北方稀土(1295亿)这类大市值周期票不再被滤掉；万亿级权重仍排除。
+PCT_LO, PCT_HI = 1.0, 9.8      # 当日涨幅区间（下限排除阴跌，上限=临板纳入/封死排除）
 VR_MIN = 1.5                   # 量比下限（腾讯 qt 量比已按时间进度折算，可直接比）
 TURN_MIN = 1.5                 # 换手率下限 %
 AMT_MIN = 1.5                  # 当日成交额下限（亿）
-MV_LO, MV_HI = 15.0, 800.0     # 流通市值区间（亿）：排除微盘操纵盘与大盘迟钝盘
+MV_LO, MV_HI = 15.0, 3000.0    # 流通市值区间（亿）：排除微盘操纵盘与万亿迟钝权重
 PRICE_MIN = 2.0                # 股价下限（元）
 K_FETCH_MAX = 150              # 粗筛后进入日K判定的上限（控制请求量；实测 150 只日K约 2s）
 
 # —— 底部层：需要 120 根日K ——
+# 【2026-12-01 放开】POS_MAX 0.40→0.60 / MA60_MAX 1.10→1.25：允许「底部已抬头」的票
+# （稀土/地产启动日往往已站回 120 日区间中位）；DD_MIN 0.25 保持 —— 距高点 25% 回撤
+# 是「底部」定义的底线，不动。
 K_N = 120                      # 日K根数
-POS_MAX = 0.40                 # 现价在 120 日区间中的位置上限（0=区间最低，1=区间最高）
+POS_MAX = 0.60                 # 现价在 120 日区间中的位置上限（0=区间最低，1=区间最高）
 DD_MIN = 0.25                  # 距 120 日最高价的最小回撤（25%）
-MA60_MAX = 1.10                # 现价 / MA60 上限（不允许已明显偏离中期均线）
+MA60_MAX = 1.25                # 现价 / MA60 上限（不允许已明显偏离中期均线）
 
 # —— 放量层 ——
 VR_STRONG = 2.0                # 量比强放量门槛
@@ -466,8 +473,9 @@ def _pick_probe(coarse, limit):
     return out
 
 
-def scan(top=15, cfg=None, verbose=True, cache_kline=True, now=None):
-    """主扫描入口。返回 {'meta': {...}, 'rows': [...]}。"""
+def scan(top=15, cfg=None, verbose=True, cache_kline=True, now=None,
+         include_zt=True):
+    """主扫描入口。返回 {'meta': {...}, 'rows': [...], 'zt_rows': [...]}。"""
     cfg = cfg or {}
     cfg.setdefault("pct_lo", PCT_LO)
     cfg.setdefault("pct_hi", PCT_HI)
@@ -573,7 +581,113 @@ def scan(top=15, cfg=None, verbose=True, cache_kline=True, now=None):
               f"粗筛 {stat['coarse']} → 日K {len(probe)} → 命中 {len(hits)} → 输出 {len(shown)}"
               f" → 推荐 {rec_n} | 快照 {t_fetch:.1f}s",
               file=sys.stderr)
-    return {"meta": meta, "rows": shown[:top], "all_hits": hits}
+    # 【2026-12-01】封板首板表：底部突围首板封死 → 工作台可排单（复用日K缓存）
+    zt_rows = scan_zt_boards(cache_kline=cache_kline, now=now) if include_zt else []
+    meta["zt_hits"] = len(zt_rows)
+    return {"meta": meta, "rows": shown[:top], "all_hits": hits,
+            "zt_rows": zt_rows}
+
+
+# ---------------------------------------------------------------------------
+# 封板首板扫描（2026-12-01 用户需求）：底部突围首板封死 → 雷达列表可排单打板
+# ---------------------------------------------------------------------------
+ZT_TOP_FOR_UI = 20             # 封板首板表最多行数（按评分截断）
+
+
+def _zt_filter_by_bottom(st):
+    """封板票的底部层过滤（纯函数便于单测）。返回 None=通过，否则为排除原因。"""
+    if st["pos120"] > POS_MAX:
+        return f"位置偏高 pos={st['pos120']}"
+    if st["dd120"] < DD_MIN:
+        return f"回撤不足 dd={st['dd120']}"
+    if st["price_over_ma60"] is None or st["price_over_ma60"] > MA60_MAX:
+        return f"偏离MA60 {st['price_over_ma60']}"
+    return None
+
+
+def _zt_board_score(row):
+    """封板首板评分 0~100：底部质量(POS/DD) + 放量(vol_mult5) + 流动性(成交额)。
+
+    封板态不套用主评分的 PCT 高斯项（全员 10%，区分度为零），量比改用
+    vol_mult5（今日预估量 / 近5日均量）口径。"""
+    pos, dd = row["pos120"], row["dd120"]
+    vm = row.get("vol_mult5") or 0.0
+    amt = row.get("amount_yi") or 0.0
+    s_pos = W_POS * _clamp((POS_MAX - pos) / POS_MAX)
+    s_dd = W_DD * _clamp((dd - DD_MIN) / (0.60 - DD_MIN))
+    s_vol = W_VOL * _clamp((vm - VR_STRONG) / (VR_TOP - VR_STRONG))
+    s_liq = W_LIQ * _clamp(amt / AMT_FULL)
+    return {
+        "score": round(s_pos + s_dd + s_vol + s_liq, 1),
+        "s_pos": round(s_pos, 1), "s_dd": round(s_dd, 1),
+        "s_vol": round(s_vol, 1), "s_liq": round(s_liq, 1),
+    }
+
+
+def scan_zt_boards(cache_kline=True, now=None):
+    """扫描东财涨停池中「封死的底部突围首板」（lianban==1 + 底部层过滤）。
+
+    输出 zt_rows 供工作台「🌊 首板封板 · 可排单」列表 —— 用户双击/右键加入排单
+    （自己在券商挂涨停排单），加入后由 board_watch.py 实时盯封单/炸板、
+    抛压过大提醒撤单。本函数只做扫描+打分，不下单、不修改回测库。"""
+    now = now or datetime.now()
+    progress = trading_progress(now)
+    if progress <= 0.05:
+        return []
+    try:
+        import akshare as ak
+        df = ak.stock_zt_pool_em(date=now.strftime("%Y%m%d"))
+    except Exception as e:
+        print(f"[bottom_surge] 涨停池获取失败(封板首板扫描跳过): "
+              f"{type(e).__name__}: {e}", file=sys.stderr)
+        return []
+    if df is None or df.empty:
+        return []
+    out, today = [], now.strftime("%Y-%m-%d")
+    for _, r in df.iterrows():
+        try:
+            if int(r["连板数"]) != 1:
+                continue
+            name = str(r["名称"])
+            if "ST" in name.upper() or "退" in name:
+                continue
+            code = str(r["代码"])
+            k = daily_k(code, use_cache=cache_kline)
+            if not k:
+                continue
+            price = float(r["最新价"])
+            today_vol = k[-1]["vol_shou"] if k[-1]["date"] >= today else None
+            st = _kstats(k, price, today_vol or 0, progress)
+            if not st:
+                continue
+            reason = _zt_filter_by_bottom(st)
+            if reason:
+                continue
+            row = {
+                "code": code, "name": name, "kind": "zt_first_board",
+                "price": price, "pct": round(float(r["涨跌幅"]), 2),
+                "zt_price": price,                 # 封板态现价 = 涨停价
+                "seal_fund_yi": round(float(r["封板资金"]) / 1e8, 2),
+                "first_time": str(r["首次封板时间"]),
+                "break_count": int(r["炸板次数"]),
+                "turnover": round(float(r["换手率"]), 2),
+                "amount_yi": round(float(r["成交额"]) / 1e8, 2),
+                "mv_yi": round(float(r["流通市值"]) / 1e8, 2),
+                "industry": str(r["所属行业"]),
+                "stat": str(r["涨停统计"]),
+                "pos120": st["pos120"], "dd120": st["dd120"],
+                "price_over_ma60": st["price_over_ma60"],
+                "vol_mult5": st["vol_mult5"], "avg_vol5_shou": st["avg_vol5_shou"],
+                "h120": st["h120"], "l120": st["l120"],
+            }
+            if row["avg_vol5_shou"] < MIN_AVG_VOL_SHOU:
+                continue
+            row.update(_zt_board_score(row))
+            out.append(row)
+        except Exception:
+            continue   # 单票字段异常不拖垮整表
+    out.sort(key=lambda x: x["score"], reverse=True)
+    return out[:ZT_TOP_FOR_UI]
 
 
 def _tally(items):

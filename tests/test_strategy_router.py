@@ -16,10 +16,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-# 2026-11-27 重构：market-advisor 的 .py/.sh 全部移入 market-advisor/scripts/ 子目录
+# 调度链模块（market_scheduler）只存在于 market-advisor/scripts/，需要它在 sys.path 上
+# —— 它与 strategy_router 是两回事：strategy_router 已收敛为仓库根单份，
+# 下面的断言会锁死「测的和跑的必须是同一份」，双副本再长出来就会当场报错。
 sys.path.insert(0, str(ROOT / "market-advisor" / "scripts"))
 
 import strategy_router as sr
+
+# 2026-12-04：strategy_router 已收敛为仓库根单份（market-advisor/scripts 下的副本已删除）。
+# 这条断言锁死「测的和跑的必须是同一份」，防止双副本再次长出来。
+assert Path(sr.__file__).resolve() == (ROOT / "strategy_router.py").resolve(),     f"strategy_router 必须来自仓库根单份，实际：{sr.__file__}"
 
 
 def test_modes():

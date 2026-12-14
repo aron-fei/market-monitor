@@ -21,6 +21,12 @@ warnings.filterwarnings('ignore')
 # 本文件在 <仓库>/market-advisor/scripts/，上溯三层即仓库根
 _REPO_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MARKET_MONITOR_DIR = os.environ.get("MARKET_MONITOR_DIR", _REPO_DIR)
+# 2026-12-04 单份收敛：strategy_router 只保留仓库根一份。
+# 任何入口（工作台 / 调度链 / 测试）import 都必须命中同一实现 —— 否则根副本与
+# 调度链副本会再次漂移（2026-12-04 审查实测已漂移：根副本缺 ADR-0052「盘后作战」源，
+# 导致工作台展示的「放行来源」比真实派单少一路）。
+if _REPO_DIR not in sys.path:
+    sys.path.insert(0, _REPO_DIR)
 # 2026-11-27 重构：报表目录并入仓库根 reports/（单根架构）；
 # 旧机器 ~/Work/reports 为软链兼容入口，新机克隆即同结构
 REPORTS_DIR = os.environ.get(
@@ -460,70 +466,6 @@ def _xgb_empty(reason):
     }
 
 
-# ==================== 【2026-12-08】模块六数据源：东财全市场涨速榜 ====================
-# 背景：选股宝 flash-api 的 plate/incdec 自 2026-12-03 起返回「HTTP 200 + 空 body」，
-#       akshare 兜底里 hot_sectors_raw 只能填 []，于是【六、资金异动分钟级拉升先锋】
-#       每天恒定输出「暂无明显资金异速拉升迹象」——不是当天没有异动，是这一段永久断源。
-# 口径：东财 push2 ulist.np/get 的 f22=分钟涨速(%)、f100=所属行业、f3=当日涨幅(%)。
-#       clist 榜单接口在本机被远端断连（见 app.py 同名备注），所以用 300 只/批的 ulist
-#       扫全 A（5582 只 ≈ 4.4 秒，60 秒缓存）。
-#       板块整体涨速 = 成分股涨速均值（含下跌票，避免只挑涨的虚高）；
-#       异动先锋 = 板块内涨速前 2 只；板块至少 2 只个股涨速过门槛才算「板块异动」。
-_PULLUP_BATCH = 300
-
-
-def _em_secid(code6):
-    """6 位代码 → 东财 secid（沪/科创/北交所 1.xxxxxx，深市 0.xxxxxx）。"""
-    c = str(code6).strip().zfill(6)
-    return ("1." if c.startswith(("6", "9")) else "0.") + c
-
-
-def _load_a_codes():
-    """全 A 代码表（工作台缓存 data/a_codes.json）；缺失返回 []，由调用方回落空结果。"""
-    path = os.path.join(MARKET_MONITOR_DIR, "data", "a_codes.json")
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            codes = (json.load(f) or {}).get("codes") or []
-        return [str(c) for c in codes if re.match(r"^\d{6}$", str(c))]
-    except Exception as e:
-        print(f"[WARN] 静默异常已显式化 @_load_a_codes: {type(e).__name__}: {e}")
-        return []
-
-
-# ==================== 【2026-12-08】实时快照 / 行业榜 / 尾盘抢筹（单一实现，工作台共用） ====================
-# 口径与代码已抽到仓库根目录 em_snapshot.py：工作台「板块涨幅」与调度器报告现在读同一份东财
-# 全市场实时快照（f3 涨幅 / f22 涨速 / f62 主力净流入 / f184 净占比 / f100 行业），
-# 不再出现「工作台同花顺盘中冻结、报告选股宝断源」两套口径各说各话。
-_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-if _ROOT not in sys.path:
-    sys.path.insert(0, _ROOT)
-from em_snapshot import (scan_market_snapshot, sector_board, tail_alpha_picks,  # noqa: E402
-                         tail_thesis, TAIL_ALPHA_SOURCE, TAIL_ALPHA_BONUS)
-
-
-def tail_alpha_rows(stage=""):
-    """尾盘抢筹 → 统一操作池 contribution（只在尾盘时段启用）。"""
-    if stage != "14:40":
-        return []
-    try:
-        picks = tail_alpha_picks()
-    except Exception as e:
-        print(f"[WARN] 静默异常已显式化 @tail_alpha_rows: {type(e).__name__}: {e}")
-        return []
-    rows = []
-    for x in picks:
-        b = x["plate"]
-        rows.append({
-            "symbol": _ak_sym(x["symbol"]), "name": x["name"], "source": TAIL_ALPHA_SOURCE,
-            "signal": x["score"], "board_days": 1, "last_pct": x["pct"],
-            "plates": [b["plate"]],
-            "thesis": (f"{b['plate']}今日{b['pct']:+.2f}%（板块主力净流入{b['netin']/1e8:+.1f}亿，"
-                       f"涨停{b['zt']}家）；个股主力净流入{x['netin']/1e8:+.2f}亿（占比{x['netin_pct']:.1f}%）、"
-                       f"尾盘涨速{x['speed']:+.2f}%、换手{x['turnover']:.1f}% → 尾盘承接充分，博次日涨停"),
-        })
-    return rows
-
-
 def _xgb_from_akshare_cached():
     now = time.time()
     if _XGB_FB_CACHE["data"] is not None and now - _XGB_FB_CACHE["ts"] < _XGB_FB_TTL:
@@ -727,52 +669,6 @@ def _entry_in_hot(entry, hot_themes):
     plates = entry.get("plates") or []
     return any(p in (hot_themes or []) for p in plates)
 
-_NAME_FIX_CACHE = {}
-
-
-def _fix_stock_name(name, symbol):
-    """名称缺失、或名称被写成纯代码时，用东财实时快照补全真实名称。
-    背景（2026-12-08）：底部放量/自选等源只带 code 不带 name，导致确认台和报告
-    里出现「688795」而不是「摩尔线程-U」，用户无法一眼认出标的。"""
-    code = str(symbol or "").split(".")[0].strip()
-    _n = str(name or "").strip()
-    if _n and _n != code and not _n.isdigit():
-        return _n
-    if len(code) != 6:
-        return _n
-    if code in _NAME_FIX_CACHE:
-        return _NAME_FIX_CACHE[code]
-    try:
-        for _r in (scan_market_snapshot() or []):
-            if _r.get("symbol") == code and _r.get("name"):
-                _NAME_FIX_CACHE[code] = _r["name"]
-                return _r["name"]
-    except Exception as e:
-        print(f"[WARN] 名称补全(快照)失败 {code}: {e}")
-    try:
-        _secid = ("1." if code.startswith(("6", "5", "9")) else "0.") + code
-        _j = requests.get("https://push2.eastmoney.com/api/qt/ulist.np/get",
-                          params={"fltt": 2, "fields": "f12,f14", "secids": _secid}, timeout=5).json()
-        _d = (_j.get("data") or {}).get("diff") or []
-        if _d and _d[0].get("f14"):
-            _NAME_FIX_CACHE[code] = _d[0]["f14"]
-            return _d[0]["f14"]
-    except Exception as e:
-        print(f"[WARN] 名称补全(东财单查)失败 {code}: {e}")
-    try:
-        # 腾讯兜底：东财 ulist 偶发 RemoteDisconnected/空包时仍能拿到名称
-        _p = ("sh" if code.startswith(("6", "5", "9")) else "sz") + code
-        _t = requests.get(f"http://qt.gtimg.cn/q={_p}", timeout=5)
-        _t.encoding = "gbk"
-        _seg = (_t.text.split('"')[1] if '"' in _t.text else "").split("~")
-        if len(_seg) > 1 and _seg[1]:
-            _NAME_FIX_CACHE[code] = _seg[1]
-            return _seg[1]
-    except Exception as e:
-        print(f"[WARN] 名称补全(腾讯)失败 {code}: {e}")
-    return _n
-
-
 def build_operation_pool(contribs, prev_pool, today_str):
     """归集当日各模块候选，与历史池合并(更新连板进度/共识/信号)，返回 entries(dict)。
     2026-09-28：历史池先经 _canon_merge_pool 归一键并合并同股双条目。"""
@@ -792,12 +688,12 @@ def build_operation_pool(contribs, prev_pool, today_str):
             if c.get("plates"):
                 e["plates"] = sorted(set(e.get("plates", []) + c["plates"]))
             e["last_seen"] = today_str
-            e["name"] = _fix_stock_name(c.get("name") or e.get("name", ""), sym)
+            e["name"] = c.get("name") or e.get("name", "")
             e["thesis"] = _merge_thesis(e.get("thesis", ""), c["source"], c.get("thesis", ""))
         else:
             entries[sym] = {
                 "symbol": sym,
-                "name": _fix_stock_name(c.get("name", ""), sym),
+                "name": c.get("name", ""),
                 "sources": [c["source"]],
                 "signal": float(c.get("signal", 0)),
                 "board_days": c.get("board_days", 1),
@@ -990,6 +886,28 @@ def rank_operation_pool(entries, xgb, db, stage, hot_themes, mkt_temp=50, board=
     _flow = {}
     if SECTOR_FLOW_ENABLED and stage in SECTOR_FLOW_STAGES:
         _flow = fetch_sector_flow()
+    # 【2026-12-09】题材龙头识别：热门题材内连板数最高者为龙头，并列再比涨幅。
+    _leader_map = {}
+    if hot_themes:
+        _grp = defaultdict(list)
+        for _s, _e in entries.items():
+            for _p in (_e.get("plates") or []):
+                if _p in hot_themes:
+                    _grp[_p].append((_s, float(_e.get("board_days") or 1),
+                                     float(_e.get("last_pct") or 0)))
+        for _p, _lst in _grp.items():
+            if len(_lst) < 2:
+                continue                     # 题材里只有一只票 → 谈不上龙头溢价
+            _mx_b = max(t[1] for t in _lst)
+            _mx_p = max(t[2] for t in _lst)
+            for _s, _b, _pc in _lst:
+                _lb = 0.0
+                if _b >= _mx_b:
+                    _lb += LEADER_BONUS
+                if _pc >= _mx_p and _pc >= 5.0:
+                    _lb += LEADER_PCT_BONUS
+                if _lb:
+                    _leader_map[_s] = max(_leader_map.get(_s, 0.0), _lb)
     scored = []
     sf_wait = []        # 白名单未命中、但命中净流入板块的候选（受 SECTOR_FLOW_MAX_ADMIT 限额）
     # 【2026-10-21】竞价参考加权记录（symbol → (bonus, why)），供输出层留痕
@@ -1064,13 +982,13 @@ def rank_operation_pool(entries, xgb, db, stage, hot_themes, mkt_temp=50, board=
                 ar_bonus, ar_why = _auction_ref.auction_score_bonus(sym, ref_map=auction_ref_map)
             except Exception:
                 ar_bonus, ar_why = 0.0, ""
+        # 尾盘抢筹源补偿（2026-12-10）：14:40 只用「板块资金强度 + 个股尾盘承接」这一条主线，
+        # 该源天然只有 1 个共识源(15 分)，不补偿永远排不过多源共识票。
+        ta_bonus = (25.0 if (stage == "14:40" and "尾盘抢筹" in sources) else 0.0)
+        leader_bonus = _leader_map.get(sym, 0.0)     # 题材龙头（打板模式核心偏好）
         score = (consensus * 15.0 + signal * 0.35 + prog + sector_bonus + bs_bonus
-                 + sf_bonus + rv_bonus + ar_bonus)   # ADR-0036 资金流 / ADR-0041 复盘重点
+                 + sf_bonus + rv_bonus + ar_bonus + leader_bonus + ta_bonus)   # ADR-0036 资金流 / ADR-0041 复盘重点
                  # 【2026-10-21】/ 竞价参考
-        # 【2026-12-08】尾盘抢筹源补偿：尾盘只用「板块资金强度 + 个股尾盘承接」这一条主线，
-        # 单源共识(15分)会被多源共识票/连板动量压过，必须补足才排得进前 3。
-        if stage == "14:40" and TAIL_ALPHA_SOURCE in sources:
-            score += TAIL_ALPHA_BONUS
         if mkt_temp < MORNING_GATE_TEMP:     # 弱市整体压低(决策层仍会拦)
             score *= 0.3
         _rec = (score, e, consensus, prog, sf_bonus, sf_why)
@@ -1101,6 +1019,7 @@ def rank_operation_pool(entries, xgb, db, stage, hot_themes, mkt_temp=50, board=
             "score": round(score, 1),
             "thesis": e.get("thesis", ""),
             "status": e.get("status", "tracking"),
+            "leader_bonus": round(_leader_map.get(e.get("symbol"), 0.0), 1),
             "sector_flow_bonus": round(sf_bonus, 1),
             "sector_flow_why": sf_why,
             # 【2026-10-21】竞价参考加权（可追溯：报告与复盘能核对这一分是怎么来的）
@@ -1420,6 +1339,37 @@ def load_self_watchlist_rows():
         return []
 
 
+def tail_alpha_rows(stage=""):
+    """【2026-12-10 合并家里版】尾盘抢筹 → 统一操作池 contribution（仅 14:40 时段）。
+
+    逻辑：先按东财实时资金流选最强板块（净流入×0.5 + 涨幅×5 + 涨停×2），
+    再在板块内挑「已启动(2.5%~9.5%)、未封板、主力真金白银净流入、尾盘还在拉」的票。
+    另设全局资金龙头通道（净流入 ≥5 亿且尾盘涨速 ≥0.3），防止龙头被判死在板块排名外。
+    打板模式下这是「今天不追高、明天接着打」的桥，14:40 最该看的就是它。
+    """
+    if stage != "14:40":
+        return []
+    try:
+        from em_snapshot import tail_alpha_picks, tail_thesis, TAIL_ALPHA_SOURCE as _SRC
+        picks = tail_alpha_picks()
+    except Exception as e:
+        print("[tail_alpha] 取数失败(放行): %s: %s" % (type(e).__name__, e))
+        return []
+    rows = []
+    for x in picks:
+        b = x.get("plate") or {}
+        rows.append({
+            "symbol": str(x.get("symbol") or "")[:6], "name": x.get("name"),
+            "source": _SRC, "signal": x.get("score", 80),
+            "board_days": 1, "last_pct": x.get("pct"),
+            "plates": [b.get("plate") or ""],
+            "thesis": tail_thesis(x),
+        })
+    if rows:
+        print("[tail_alpha] 尾盘抢筹 %d 只：%s" % (len(rows), [r["name"] for r in rows]))
+    return rows
+
+
 def fetch_theme_arb_rows(stage=None):
     """ADR-0041：工作台「题材套利」引擎 → 供票源「题材套利」。
 
@@ -1513,11 +1463,11 @@ def _gather_pool_contributions(xgb, first_board_candidates, pool,
                                tail_rows=None):
     """归集所有模块的候选股，统一成 contribution 列表。"""
     contribs = []
-    # 0) 尾盘抢筹（2026-12-08 新增）：板块资金强度 + 个股尾盘承接 → 次日涨停预期，尾盘时段最优先
+    # 0) 尾盘抢筹（2026-12-10 合并）：板块资金强度 + 个股尾盘承接 → 次日涨停预期，尾盘最优先
     for x in (tail_rows or []):
         contribs.append({
             "symbol": x.get("symbol"), "name": x.get("name"),
-            "source": TAIL_ALPHA_SOURCE, "signal": x.get("signal", 80),
+            "source": x.get("source") or "尾盘抢筹", "signal": x.get("signal", 80),
             "board_days": x.get("board_days", 1), "last_pct": x.get("last_pct"),
             "plates": x.get("plates") or [], "thesis": x.get("thesis", "尾盘抢筹"),
         })
@@ -2545,7 +2495,7 @@ def write_pending_buy_confirm(session, intents):
         _sh = int(it.get("buy_shares") or 0)
         _sym = it.get("symbol", "")
         items.append({
-            "name": _fix_stock_name(it.get("name", ""), _sym),
+            "name": it.get("name", ""),
             "symbol": _sym,
             "session": session,    # 09:25 早盘打板排单 / 13:40 午后强势 / 14:40 尾盘龙首阴，确认台据此区分显示
             "suggest_price": float(it.get("price") or 0),
@@ -2960,17 +2910,7 @@ def run_pending_confirmations():
 def _spawn_deadline_confirm():
     """挂起一个 detached 子进程，等到 15:00 后自动按确认结果写库（买+卖）。
     当日只挂一次：用日期锁文件去重，避免 09:25/10:40/13:40/14:40 各挂一个
-    造成四个进程同时抢着处理同一批待确认单。
-
-    【2026-12-08 修】已过 15:00 才生成确认单时不要立刻自动消费：
-    子进程里 `_wait_until_deadline` 遇到已过时点会立即返回，导致刚写出的确认单
-    在同一秒被改名成 `.confirmed.json`（actual 全 0 → 视为未买入），
-    用户在工作台「待确认」里什么都看不到（今日实测：15:19 派单 2 只，确认台 0 项）。
-    收盘后才跑的报告本来就该留单给人补确认，所以这里直接跳过自动确认。
-    """
-    if datetime.now() >= datetime.now().replace(hour=15, minute=0, second=0, microsecond=0):
-        print("[Pending] 当前已过 15:00，跳过自动确认：确认单保留为待确认，等人工处理。")
-        return False
+    造成四个进程同时抢着处理同一批待确认单。"""
     lock = os.path.join(REPORTS_DIR, ".confirm_spawned_%s" % datetime.now().strftime('%Y%m%d'))
     if os.path.exists(lock):
         return False
@@ -3124,7 +3064,12 @@ def run_backtest(xgb, emit_sell=True):
                     _auction_item = _auction_ref.get_ref(symbol)
                 except Exception:
                     _auction_item = None
-            action, advice = decide_exit(pct, mkt_temp, _auction_item)
+            # 打板仓判定：昨日涨停 / 09:25·13:40 打板通道买入 → 低开不按大盘温度一刀切
+            _code6 = re.sub(r"\D", "", str(symbol))[:6]
+            _is_board_pos = (str(buy_session) in ("09:25", "13:40")
+                             or _code6 in prev_zt_codes_today())
+            action, advice = decide_exit(pct, mkt_temp, _auction_item,
+                                         board_pos=_is_board_pos)
             
             # 进化逻辑 3: 一字跌停流动性锁死检测 (无法卖出平仓)
             limit_up, limit_down = get_stock_limits(symbol, name, info["yesterday_close"])
@@ -3960,7 +3905,7 @@ LATE_MAX_PICKS   = 2       # 尾盘/午后布局最多标的数（2026-09-22 由
 # 铁律：该通道为纯增量、可一键关闭；扫描失败/超时一律返回 []，绝不阻断主流程。
 BOTTOM_SURGE_ENABLED = True
 BOTTOM_SURGE_PY      = os.environ.get("MA_BOTTOM_SURGE_PY", os.path.join(MARKET_MONITOR_DIR, "bottom_surge.py"))
-BOTTOM_SURGE_PYTHON  = os.environ.get("MARKET_PY") or sys.executable
+BOTTOM_SURGE_PYTHON  = "/opt/homebrew/anaconda3/bin/python3"
 BOTTOM_SURGE_TOP     = 10          # 取雷达前 N 只并入统一操作池
 BOTTOM_SURGE_TIMEOUT = 60          # 秒；实测整轮(全A快照+150只日K)约 5~6s
 BOTTOM_SURGE_SOURCE  = "底部放量"
@@ -4055,12 +4000,42 @@ STAGE_SOURCE_WHITELIST = {
               REVIEW_FOCUS_SOURCE, SELF_SOURCE, THEME_ARB_SOURCE,
               BATTLE_PLAN_SOURCE},   # ADR-0041 三源 + ADR-0052 盘后作战
     "14:40": {"龙首阴", "题材双雄", "补涨·首阴", "补涨池·高低切", "底部放量",
+              "尾盘抢筹",   # 2026-12-10 合并家里版：板块资金强度 × 个股尾盘承接
               REVIEW_FOCUS_SOURCE, SELF_SOURCE, THEME_ARB_SOURCE,
-              BATTLE_PLAN_SOURCE, "尾盘抢筹"},   # ADR-0041 三源 + ADR-0052 盘后作战 + 尾盘抢筹引擎
+              BATTLE_PLAN_SOURCE},   # ADR-0041 三源 + ADR-0052 盘后作战
 }
 
 EXIT_TEMP_GATE   = 45      # 10:40 持仓处理：温度低于此值一律偏向清仓
 MORNING_GATE_TEMP = 45     # 操作池排序沿用的弱市压分阈值
+
+# 【2026-12-09 修】打板仓保护
+# 用户实证：中国长城（000066）12-05 打板买入 → 12-08 低开，工作台提示【果断清仓止损】，
+# 他清仓，12-09 该票直接涨停。根因是 decide_exit 里 `mkt_temp < 45 → SELL_ALL` 一刀切：
+# 弱市里任何持仓只要低开，不管个股是不是昨日涨停的龙头、板块还在不在，一律清仓。
+# 打板模式的持仓逻辑必须换成「低开先看承接与板块，不追杀」：
+#   · 打板仓（昨日涨停 / 09:25·13:40 打板通道买入）在 大盘温度 <45 且 跌幅 > -5% 时 → 持有观察
+#   · 跌破 -5% 仍是硬止损（纪律不能丢）
+#   · 冲板中（涨幅 ≥7%）不因大盘冷而冲高全清
+BOARD_POS_PROTECT = True
+BOARD_POS_STOP_PCT = -5.0     # 打板仓硬止损线：跌破该涨幅无条件清仓
+
+_PREV_ZT_CACHE = {"day": "", "codes": set()}
+
+
+def prev_zt_codes_today():
+    """昨日涨停代码集合（打板仓判定用）。读 data/prev_zt.json，失败 fail-open 返回空集。"""
+    today = datetime.now().strftime("%Y-%m-%d")
+    if _PREV_ZT_CACHE["day"] == today:
+        return _PREV_ZT_CACHE["codes"]
+    codes = set()
+    try:
+        with open(os.path.join(_REPO_DIR, "data", "prev_zt.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        codes = {re.sub(r"\D", "", str(c))[:6] for c in (d.get("codes") or [])}
+    except Exception as e:
+        print("[board_pos] 昨日涨停读取失败（按非打板仓处理）：%s" % e)
+    _PREV_ZT_CACHE.update({"day": today, "codes": codes})
+    return codes
 
 # ============================================================================
 # ADR-0036：板块资金流接入 + 可成交性闸门（2026-09-28 用户反馈驱动的重构）
@@ -4100,6 +4075,10 @@ FILL_MIN_AMOUNT_YI    = 1.0     # 成交额下限（亿）：低于此值难以�
                                 # 取数异常时**放行**并打 WARN，宁放过不错杀
 
 PROG_BOARD_BONUS      = 12.0    # 连板确认晋级(board_days 2~MAX 且封板)的动量分（原 20）
+# 【2026-12-09】题材龙头加权：打板模式的收益在「题材里的龙头」，跟风票封板也难有溢价。
+# 热门题材内按连板数（并列再按涨幅）挑出龙头，龙头额外加分，跟风不加。
+LEADER_BONUS          = 8.0     # 热门题材内连板数最高（龙头位）
+LEADER_PCT_BONUS      = 4.0     # 同时是题材内涨幅第一（真龙头，非高标补涨）
 PROG_BOARD_BOARD1     = 5.0     # 首板动量分（原 5，保持不变）
 PROG_BOARD_MAX_DAYS   = 3       # 超过此连板数不再给动量分（高位连板不加分）
 
@@ -4273,7 +4252,7 @@ def classify_market_phase(xgb, cy_pct, sh_pct, sz_pct, max_lb):
     return emotion, advice_pos, advice_atk, advice_def, breadth
 
 
-def decide_exit(pct, mkt_temp=50, auction_ref=None):
+def decide_exit(pct, mkt_temp=50, auction_ref=None, board_pos=False):
     """10:40 持仓去弱留强的唯一决策矩阵（run_backtest 与报告共用，杜绝两套矩阵漂移）。
     入参 pct 为个股当日涨跌幅，mkt_temp 为大盘温度。返回 (action, advice)。
 
@@ -4298,10 +4277,19 @@ def decide_exit(pct, mkt_temp=50, auction_ref=None):
     if pct >= 4.0:
         if mkt_temp >= 50:
             return "HOLD", "🟢 【持股锁仓】个股突破且承接力极佳，大盘温度优秀，持股待涨。"
+        if board_pos and pct >= 7.0:
+            return "HOLD", ("🟡 【打板仓不在冲高时砍】已冲到 %+.1f%%，正处在冲板位置，"
+                            "先看能不能封住：封住继续持有，上冲乏力回落再走，别在最后一脚前兑现。"
+                            % pct)
         return "SELL_ALL", "🟡 【冲高全清】市场温度低，个股孤军难支，利用日内高点全清兑现。"
     if -2.0 <= pct < 4.0:
         if mkt_temp >= 55:
             _act, _adv = "SELL_HALF", "🟡 【减仓一半】承接良好但未封板，冲高抛一半锁定主动权，余仓观察。"
+        elif board_pos and BOARD_POS_PROTECT:
+            _act, _adv = "HOLD", ("🟡 【打板仓观察 · 低开不追杀】这是昨日涨停/打板通道买的仓，"
+                                  "今天只是低开磨盘（%+.1f%%），不在大盘温度低时一刀切清仓。"
+                                  "盯两件事：① 能不能站回分时均价 ② 所属板块是否还在涨。"
+                                  "跌破 -5%% 或板块内多数翻绿 → 立刻清。" % pct)
         else:
             _act, _adv = "SELL_ALL", "🔴 【全清出局】个股承接平庸且大盘寒冷，反弹冲高即全清保护筹码。"
         # 【2026-10-21】集合竞价参考微调（仅本档生效；无参考则原样返回）
@@ -4317,7 +4305,14 @@ def decide_exit(pct, mkt_temp=50, auction_ref=None):
             except Exception as _e:
                 print("[auction] 卖出参考调整异常(保持原判定): %s" % _e)
         return _act, _adv
-    if pct <= -5.0 or mkt_temp < EXIT_TEMP_GATE:
+    if pct <= BOARD_POS_STOP_PCT:
+        return "SELL_ALL", "🚨 【果断清仓止损】深水区弱势阴跌，遭遇强烈负反馈，无条件清仓！"
+    if mkt_temp < EXIT_TEMP_GATE:
+        if board_pos and BOARD_POS_PROTECT:
+            return "HOLD", ("🟡 【打板仓不按大盘温度砍】大盘温度低只说明接力环境差，"
+                            "但这只是昨日涨停/打板通道的仓，今天跌幅仅 %+.1f%%，还没破位。"
+                            "先看分时均价与板块强弱：站回均价且板块有票封板 → 持有；"
+                            "跌破 -5%% 或板块集体走弱 → 立刻清。" % pct)
         return "SELL_ALL", "🚨 【果断清仓止损】深水区弱势阴跌，遭遇强烈负反馈，无条件清仓！"
     return "SELL_HALF", "🔴 【减仓一半】走势弱于预期缺乏护盘，反抽砍一半，尾盘不红则全清。"
 
@@ -4996,12 +4991,6 @@ def _apply_dist_high_guard(stage, candidates):
         today = datetime.now().strftime("%Y-%m-%d")
         would = []
         for c in cands:
-            # 【2026-12-08】距高判据只约束「高位连板(≥3板)」。原口径对首板/尾盘抢筹票也要求
-            # 现价 ≥ 当日最高×0.995（即距高不超过 0.5%），而尾盘能买到的票几乎必然低于高点
-            # 1%~5%，结果连续多日把候选全部砍光——今天 14:40 连拓维信息(主力净流入10.7亿、
-            # 收盘+7.76%)都被判"伪强势"剔除。低板位票改用尾盘涨速/资金承接来判强弱。
-            if int(c.get("board_days") or 1) <= 2:
-                continue
             price, high, ok = _dist_high_price_and_peak(c)
             if not ok:
                 continue
@@ -5805,29 +5794,6 @@ def build_account_review():
     return "\n".join(lines) + "\n"
 
 
-def _slim_report(lines):
-    """【2026-12-08】报告精简：空仓且无平仓记录时，把【一】【二】【三】三个账户看板压成一行。
-
-    用户原话：「报告 70% 都是重复数据」。空仓日这三节全是「无持仓 / 净值 50 万 / 暂无平仓」，
-    与旁系情报、中线产业池、九的候选块反复重复。有持仓或成交后自动恢复完整看板，不删逻辑。
-    """
-    try:
-        text = "\n".join(lines)
-        if "当前无活跃持仓标的" not in text or "暂无平仓历史交易记录" not in text:
-            return lines
-        start = next(i for i, l in enumerate(lines) if l.startswith("【一、 50万固额账户"))
-        end = next(i for i, l in enumerate(lines) if "【旁系情报" in l)
-        compact = ["【账户】空仓 · 无平仓记录（有持仓或成交后自动展开明细）"]
-        for kw in ("账户总净值", "账户累计盈亏"):
-            hit = next((l for l in lines[start:end] if kw in l), None)
-            if hit:
-                compact.append("  • " + hit.strip().lstrip("• ").strip())
-        return lines[:start] + compact + lines[end:]
-    except Exception as e:
-        print(f"[WARN] 静默异常已显式化 @_slim_report: {type(e).__name__}: {e}")
-        return lines
-
-
 def generate_report(stage):
     today_str = datetime.now().strftime('%Y-%m-%d')
     now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -6028,6 +5994,7 @@ def generate_report(stage):
     _self_rows = load_self_watchlist_rows() if stage in ("13:40", "14:40") else []
     _ta_rows   = fetch_theme_arb_rows(stage)
     _bp_rows   = fetch_battle_plan_rows(stage)   # ADR-0052：盘后作战（fail-open）
+    _tl_rows   = tail_alpha_rows(stage)          # 尾盘抢筹 → 次日涨停（仅 14:40）
     if _rv_rows or _self_rows or _ta_rows or _bp_rows:
         print("[adr0041/0042] 供票源：复盘重点 %d 只 %s｜自选 %d 只｜题材套利 %d 只｜盘后作战 %d 只 %s"
               % (len(_rv_rows), [x.get("name") for x in _rv_rows],
@@ -6039,7 +6006,7 @@ def generate_report(stage):
         sorted_reasons, hot_themes, _intel_cands,
         bottom_surge_rows=_bottom_rows,
         review_focus_rows=_rv_rows, self_rows=_self_rows, theme_arb_rows=_ta_rows,
-        battle_plan_rows=_bp_rows, tail_rows=tail_alpha_rows(stage))
+        battle_plan_rows=_bp_rows, tail_rows=_tl_rows)
     _op_pool = build_operation_pool(_contribs, load_operation_pool(), today_str)
     # 涨跌家数不可用时按中性 50 处理（不拿 0 当"冰点"参与打分）
     _mt0 = 50 if (not isinstance(xgb, dict) or xgb.get('_breadth_missing')) else xgb.get('temperature', 50)
@@ -6402,14 +6369,18 @@ def generate_report(stage):
 
     # 6. 👑 底部盘整突破 - 首板新金龙潜力股监控 (突破放量、主力资金一下子涌入新主线)
     lines.append("【四、 底部突围 - 资金巨量净流入首板新星 (成龙潜质监控)】")
-    lines.append("  🔗 以上首板新星已汇入【九、统一操作池】，参与次日 1进2 晋级追踪与买入决策闭环。")
     if not first_board_candidates:
         if not pool and xgb.get('_degraded'):
             # 空池 + 降级 = 取数失败，不是"今天没有首板"
             lines.append(f"  • ⚠ 数据源异常，本段为空属取数失败而非无票（{xgb.get('_degraded_reason', '')}）")
+        elif stage == "09:25":
+            # 2026-12-09：09:25 是集合竞价刚结束、开盘前的时段，东财涨停池当日数据尚未形成，
+            # 本段从涨停池里筛 limit_up_days==1，必然为空。写清楚原因，避免被读成"市场没票"。
+            lines.append("  • 09:25 时段涨停池尚未形成（集合竞价刚结束），本节从 10:40 起才会出票。")
         else:
             lines.append("  • 今日暂无明显底部放量突围的首板个股。")
     else:
+        lines.append("  🔗 以上首板新星已汇入【九、统一操作池】，参与次日 1进2 晋级追踪与买入决策闭环。")
         lines.append("  📢 监控到以下个股今日刚启动“首板突破”，且主力大额资金猛烈流入：")
         for idx, x in enumerate(first_board_candidates[:5]): # 取前 5 只资金流入最大首板
             lines.append(f"  • {x['name']} ({x['symbol']}) | 今日突破成交额: {x['turnover_亿']:.2f} 亿 | 换手率: {x['tr_pct']:.1f}% | 概念: {','.join(x['plates'])}")
@@ -6460,9 +6431,8 @@ def generate_report(stage):
 
     # 8. 资金异动分钟级涨速监控
     lines.append("【六、 资金异动分钟级拉升先锋】")
-    _hot_sectors = xgb.get('hot_sectors_raw') or []
-    if _hot_sectors:
-        for i, sector in enumerate(_hot_sectors):
+    if xgb['hot_sectors_raw']:
+        for i, sector in enumerate(xgb['hot_sectors_raw']):
             stocks = []
             for s in sector.get('stocks', [])[:2]:
                 stock_name = s.get('name') or s.get('stock_chi_name') or s.get('symbol') or '未知'
@@ -6473,16 +6443,7 @@ def generate_report(stage):
             pioneer_text = ', '.join(stocks) if stocks else '暂无成分股明细'
             lines.append(f"  [{i+1}] {plate_name} (整体涨速: {pcp*100:+.2f}%) - 异动先锋: {pioneer_text}")
     else:
-        # 【2026-12-08】选股宝板块异动接口已断源 → 换东财全市场实时快照（口径见 sector_board）
-        _board = sector_board()
-        if _board:
-            for i, b in enumerate(_board[:5]):
-                pion = ', '.join(f"{m['name']}(涨速{m['speed']:+.2f}%)" for m in b['leaders']) or '暂无'
-                lines.append(f"  [{i+1}] {b['plate']} (涨幅{b['pct']:+.2f}% | 主力净流入{b['netin']/1e8:+.1f}亿"
-                             f" | 涨停{b['zt']}家 | 上涨{b['up']}/{b['n']}) - 异动先锋: {pion}")
-            lines.append("  （源：东财全市场实时快照；板块按「主力净流入+涨幅+涨停家数」排序）")
-        else:
-            lines.append("  (暂无明显资金异速拉升迹象)")
+        lines.append("  (暂无明显资金异速拉升迹象)")
     lines.append("")
 
     # 9. 候选跟踪与具体买入操作建议（仅尾盘时段生成；早盘/盘中报告不显示尾盘建议，避免无效占位）
@@ -6492,16 +6453,7 @@ def generate_report(stage):
             lines.append("  • 🧊 系统性风险闸门已触发：指数/市场温度/炸板跌停结构不支持开新仓。")
             lines.append("  • 今日候选只保留为观察池，不生成买入指令；优先处理持仓风险和等待次日确认。")
         elif not _buy_candidates:
-            # 【2026-12-08】候选被「派单距高」全部剔除时，原文案只写「无符合标准的个股」，
-            # 把「有票但被风控否掉」误报成「市场没票」——尾盘段看起来像没数据。
-            _dh_would = _dist_high_would or []
-            if _dh_would:
-                lines.append(f"  • 本时段原筛出 {len(_dh_would)} 只候选，全部被「派单距高」判据剔除（伪强势，尾盘不追高）：")
-                for w in _dh_would:
-                    lines.append(f"    - {w.get('name') or '未知'} ({w.get('symbol', '-')}): {w.get('reason', '')}")
-                lines.append("  • 结论：不是市场没有票，是候选现价已远离当日最高点、尾盘买入性价比差 → 今日尾盘不派单，建议空仓/锁仓观望。")
-            else:
-                lines.append("  • 当前时段无符合短线高做多概率筛选标准的个股，建议空仓或锁仓观望。")
+            lines.append("  • 当前时段无符合短线高做多概率筛选标准的个股，建议空仓或锁仓观望。")
         else:
             # 【2026-11-26 修 P0-报告闸门不同源】单股仓位建议也必须与闸门同源。
             # 旧实现用字符串包含判断（"70%" in advice_pos …），有两个问题：
@@ -6707,24 +6659,14 @@ def generate_report(stage):
         if _res:
             _res_txt = ", ".join("%s(%s)×%d" % (n, s, len(ss)) for s, n, ss in _res)
             lines.append(f"  🔥 今日真实共振核心股(≥2买入时段重合): {_res_txt}")
-        _pool_sorted = sorted(_op_pool.items(), key=lambda kv: kv[1].get('signal', 0), reverse=True)
-        # 【2026-12-08】报告精简：原来把全池 300 只全列出来，占整份报告 60% 篇幅且与【七】重复。
-        # 现在只列信号最强的 12 只 + 一句来源分布，全量仍在 operation_pool.json 里可查。
-        _pool_show = _pool_sorted[:12]
-        lines.append(f"  • 池中重点标的 Top {len(_pool_show)}（按信号，共 {len(_pool_sorted)} 只；全量见 operation_pool.json）：")
-        for sym, e in _pool_show:
+        lines.append("  • 池中全量标的(共识源 / 连板进度 / 状态)：")
+        for sym, e in sorted(_op_pool.items(), key=lambda kv: kv[1].get('signal', 0), reverse=True):
             _bd = e.get('board_days')
             _bd_txt = "—" if _bd is None else _bd
             lines.append(f"    - {e.get('name','?')} ({sym}) | 板数 {_bd_txt} | 源: {','.join(e.get('sources',[]))} | {e.get('status','tracking')}")
-        if len(_pool_sorted) > len(_pool_show):
-            _src_cnt = Counter(s for _e in _pool_sorted for s in _e.get('sources', []))
-            lines.append("    · 其余 %d 只已入池，来源分布：%s" % (
-                len(_pool_sorted) - len(_pool_show),
-                "、".join(f"{k}×{v}" for k, v in _src_cnt.most_common(6))))
     else:
         lines.append("  • 操作池为空，暂无候选。")
 
-    lines = _slim_report(lines)
     full_report = "\n".join(lines)
     print(full_report)
 

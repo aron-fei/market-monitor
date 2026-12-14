@@ -63,6 +63,10 @@ elif [ "$RC" = "0" ]; then
   # 放在补 C 池之前，同一份龙虎榜数据只取一次；失败不阻断后续步骤。
   print -r -- "----- $(date '+%F %T') 龙虎榜体检（分档期望值）-----" | tee -a "$LOG"
   "$PY" -u lhb_profile.py --days 20 2>&1 | tee -a "$LOG"
+  # 游资/席位维度复盘（2026-12-14）：把「哪只票被净买」升级成「哪个游资买了什么」。
+  # 外号映射见 config/seat_alias.json（社区归纳，非官方）；失败不阻断后续补 C 池。
+  print -r -- "----- $(date '+%F %T') 游资席位复盘 -----" | tee -a "$LOG"
+  "$PY" -u lhb_seats.py "$_rc_date" 2>&1 | tee -a "$LOG"
   print -r -- "----- $(date '+%F %T') 复盘闭环：用龙虎榜补 C 池（源日期 $_rc_date）-----" | tee -a "$LOG"
   "$PY" -u review_core.py --plan "$_rc_date" 2>&1 | tee -a "$LOG"
   print -r -- "----- $(date '+%F %T') C 池补齐结束 rc=${pipestatus[1]} -----" | tee -a "$LOG"

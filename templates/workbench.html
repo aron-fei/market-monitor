@@ -7626,7 +7626,8 @@ function switchSection(name) {
   else if (name === 'sprite') { _spUnread = 0; spBadge(); loadSprite(true); }
   else if (name === 'zt') { pollDashboard(); loadFirstboardSetup(); }
   else if (name === 'gjd') loadGJD(false);
-  else if (name === 'review') { loadGateHealth(); loadReviewBrief(); }
+  // loadReviewMode 以前定义了却从没被调用 —— 游资存续、竞价台、复盘引擎三块因此永远停在「加载中」
+  else if (name === 'review') { loadGateHealth(); loadReviewBrief(); loadReviewMode(); }
   else if (name === 'evo') loadEvo();
   else if (name === 'mind') loadMind();
   else if (name === 'watchlist') loadWatchlist();

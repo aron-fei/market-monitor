@@ -2287,102 +2287,82 @@
         </div>
       </section>
 
-      <!-- ===== 区域 9：当日复盘（市场 + 账户 + 建议准确率） ===== -->
+      <!-- ===== 区域 9：明日作战（复盘只服务下一步操作） ===== -->
       <section class="wb-section" data-section="review" hidden data-page-node-id="Dt2AK5EFQp6ix3C1LNMZsR">
-        <!-- 🆕 2026-12-11：复盘闭环（情绪六件套时序 / 次日三池 if-then / 计划对账） -->
-        <div class="panel" id="rc-panel" style="margin-bottom:12px">
+        <div id="gate-health-bar" style="display:none;margin-bottom:10px;border-radius:10px;padding:10px 14px;font-size:12.5px;line-height:1.55"></div>
+        <div class="panel" id="rc-panel">
           <div class="panel-hd">
-            <h3>🧭 复盘闭环 · 六件套时序 / 三池 / 对账</h3>
+            <h3 id="rc-title">🧭 明日作战</h3>
             <span style="display:flex;gap:10px;align-items:center">
-              <a id="rc-report-link" href="#" target="_blank" style="font-size:12px;color:#2563eb;text-decoration:none;font-weight:600;display:none">📄 复盘日报</a>
+              <a id="rc-report-link" href="#" target="_blank" style="font-size:12px;color:#2563eb;text-decoration:none;font-weight:600;display:none">📄 完整复盘日报</a>
               <span class="refresh-note" id="rc-status">加载中…</span>
             </span>
           </div>
-          <div id="rc-mood" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:10px"></div>
-          <div style="padding:0 10px 10px">
-            <div style="font-size:12.5px;font-weight:700;margin:4px 0 6px;color:#334155">近 12 日情绪时序（判断"在变好还是变坏"，单日数字没有意义）</div>
-            <div class="rv-scroll" style="max-height:34vh">
-              <table class="rv-tbl"><thead><tr>
-                <th>日期</th><th>涨停</th><th>跌停</th><th>炸板率</th><th>封板率</th><th>最高板</th><th>昨涨停溢价</th><th>红盘率</th><th title="上涨/下跌家数，比值>1 说明普涨">涨跌</th><th title="跌超5%家数，亏钱效应的直接读数">大面</th><th>阶段</th></tr></thead>
-                <tbody id="rc-series"><tr><td colspan="11" class="empty-tip">--</td></tr></tbody></table>
+          <div id="rc-decision" style="padding:12px"><div class="empty-tip">正在生成操作结论…</div></div>
+          <div style="border-top:1px solid #eaeef2;padding:10px 12px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <b style="font-size:13px">🎯 盘前观察清单</b>
+              <span class="refresh-note" id="rc-monitor">--</span>
+              <span class="hint" style="margin-left:auto">观察 ≠ 买入；开仓必须同时满足总闸门与个股触发条件</span>
             </div>
-          </div>
-          <div style="padding:0 10px 10px;border-top:1px solid #eaeef2">
-            <div style="font-size:12.5px;font-weight:700;margin:8px 0 6px;color:#334155">次日三池 · if-then（不是候选名单：每只票带触发价/买法/止损/仓位/失效条件）</div>
-            <div id="rc-plan" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px"></div>
-          </div>
-          <div style="padding:0 10px 12px;border-top:1px solid #eaeef2">
-            <div style="font-size:12.5px;font-weight:700;margin:8px 0 6px;color:#334155">计划对账（昨天写的 if-then 今天兑现了没有）</div>
-            <div id="rc-ledger-sum" class="hint" style="margin:0 0 6px"></div>
-            <div class="rv-scroll" style="max-height:30vh">
+            <div class="rv-scroll" style="max-height:58vh">
               <table class="rv-tbl"><thead><tr>
-                <th>对账日</th><th>池</th><th>标的</th><th>触发价</th><th>高/低/收</th><th>触发</th><th>收益%</th><th>结论</th><th title="错因归档：没有错因的台账只能记住赚亏，学不到东西">错因</th></tr></thead>
-                <tbody id="rc-ledger"><tr><td colspan="9" class="empty-tip">--</td></tr></tbody></table>
+                <th>标的</th><th>来源</th><th>竞价/现价</th><th>观察理由</th><th>触发与买法</th><th>失效条件</th><th>动作</th>
+              </tr></thead><tbody id="rc-watch"><tr><td colspan="7" class="empty-tip">加载中…</td></tr></tbody></table>
             </div>
+            <div class="hint" id="rc-quote-at" style="margin-top:6px"></div>
           </div>
+          <details style="border-top:1px solid #eaeef2;padding:10px 12px">
+            <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#475569">昨日计划对账 <span class="hint" id="rc-ledger-sum">只用于修正计划，不占据明日操作视线</span></summary>
+            <div class="rv-scroll" style="max-height:32vh;margin-top:8px">
+              <table class="rv-tbl"><thead><tr>
+                <th>对账日</th><th>池</th><th>标的</th><th>触发</th><th>收益%</th><th>结论</th><th>错因</th>
+              </tr></thead><tbody id="rc-ledger"><tr><td colspan="7" class="empty-tip">--</td></tr></tbody></table>
+            </div>
+          </details>
         </div>
-        <!-- 🆕 2026-10-19：复盘闸门健康度红条（闸门链断裂的可见化入口） -->
-        <div id="gate-health-bar" style="display:none;margin-bottom:10px;border-radius:10px;padding:10px 14px;font-size:12.5px;line-height:1.55"></div>
-        <!-- ⓿ 次日交易约束表（复盘闸门 · ADR-0040）：复盘结论 → 次日实际操作的唯一落点 -->
-        <div class="panel" data-page-node-id="rmP0">
-          <div class="panel-hd" data-page-node-id="rmP0H"><h3 data-page-node-id="rmP0T">🔒 次日交易约束表 · 复盘闸门</h3><span class="refresh-note" id="rm-gate-status" data-page-node-id="rmP0S">加载中…</span></div>
-          <div id="rm-gate-body" data-page-node-id="rmP0B"><div class="empty-tip" data-page-node-id="rmP0E">加载中…</div></div>
-        </div>
-        <!-- ① 情绪周期定位（择时闸门） -->
-        <div class="panel" data-page-node-id="rmP1">
-          <div class="panel-hd" data-page-node-id="rmP1H"><h3 data-page-node-id="rmP1T">🎭 情绪周期定位 · 择时闸门</h3><span class="refresh-note" id="rm-cycle-status" data-page-node-id="rmP1S">加载中…</span></div>
-          <div id="rm-cycle-body" data-page-node-id="rmP1B"><div class="empty-tip" data-page-node-id="rmP1E">加载中…</div></div>
-        </div>
-        <!-- ② 次日交易预案 -->
-        <div class="panel" data-page-node-id="rmP2">
-          <div class="panel-hd" data-page-node-id="rmP2H"><h3 data-page-node-id="rmP2T">📝 次日交易预案</h3><span class="refresh-note" id="rm-plan-status" data-page-node-id="rmP2S"></span></div>
-          <div id="rm-plan-body" data-page-node-id="rmP2B"><div class="empty-tip" data-page-node-id="rmP2E">加载中…</div></div>
-        </div>
-        <!-- ③ 风向标观察池 -->
-        <div class="panel" data-page-node-id="rmP3">
-          <div class="panel-hd" data-page-node-id="rmP3H"><h3 data-page-node-id="rmP3T">🎯 风向标观察池</h3><span class="refresh-note" id="rm-wind-status" data-page-node-id="rmP3S">5-8 只 · 次日情绪风向标</span></div>
-          <div id="rm-wind-body" data-page-node-id="rmP3B"><div class="empty-tip" data-page-node-id="rmP3E">加载中…</div></div>
-        </div>
-        <!-- ④ 主线识别 · 亏钱效应 · 昨日验证 -->
-        <div class="panel" data-page-node-id="rmP4">
-          <div class="panel-hd" data-page-node-id="rmP4H"><h3 data-page-node-id="rmP4T">🐲 主线识别 · 🩸 亏钱效应 · 📅 昨日验证</h3><span class="refresh-note" id="rm-mid-status" data-page-node-id="rmP4S"></span></div>
-          <div id="rm-mid-body" data-page-node-id="rmP4B"><div class="empty-tip" data-page-node-id="rmP4E">加载中…</div></div>
-        </div>
-        <!-- ⑤ 纪律检查 -->
-        <div class="panel" data-page-node-id="rmP5">
-          <div class="panel-hd" data-page-node-id="rmP5H"><h3 data-page-node-id="rmP5T">⚠️ 纪律检查</h3><span class="refresh-note" id="rm-disc-status" data-page-node-id="rmP5S"></span></div>
-          <div id="rm-disc-body" data-page-node-id="rmP5B"><div class="empty-tip" data-page-node-id="rmP5E">加载中…</div></div>
-        </div>
-        <!-- 市场复盘 -->
-        <div class="panel" data-page-node-id="8cnGHV1lgC5N3ytjWnhccC">
-          <div class="panel-hd" data-page-node-id="SfCwJ3kHvsiswbq4yZFYRo"><h3 data-page-node-id="OGFq1v5If2HDAn6kMq2toE">📊 当日市场复盘</h3><span class="refresh-note" id="dr-market-status" data-page-node-id="nTnbDxf7i8IqFa1NnpBmXq">加载中…</span></div>
-          <div id="dr-market-body" data-page-node-id="c7WqKUvSeTgDFafZe95owL"><div class="empty-tip" data-page-node-id="VfMlhJ2IkQ8dIXmp2wRXX3">加载中…</div></div>
-        </div>
-        <!-- 账户操作复盘 -->
-        <div class="panel" data-page-node-id="3Grcq3fKP4XcdcJ9SgQoQX">
-          <div class="panel-hd" data-page-node-id="soACvhpWPYox7R2jhpm45Q"><h3 data-page-node-id="mB2Wz5e5gHAzKa9gQfhk3J">💰 个人账户操作复盘</h3><span class="refresh-note" id="dr-account-status" data-page-node-id="GswRVIu9E8PrTCyyvOr2eF">加载中…</span></div>
-          <div id="dr-account-body" data-page-node-id="kwJHYP5c0gnqTRqAm1WIsx"><div class="empty-tip" data-page-node-id="avs1rmyfPUCIZwA0kvllYw">加载中…</div></div>
-        </div>
-        <!-- 建议准确率 -->
-        <div class="panel" data-page-node-id="l3aEhvIZDMn9d8uMKGPsFR">
-          <div class="panel-hd" data-page-node-id="4jrG0uFXUqjDzfmSWbWH22"><h3 data-page-node-id="woACMyXbKxFLSD5QGwlg63">🎯 时段建议 · 准确率</h3><span class="refresh-note" id="rv-at" data-page-node-id="vTbtKSNL9dLdFnnVI9kcsh"></span></div>
-          <div class="rv-sum" id="rv-sum" data-page-node-id="eqRM6Y5HbgJHnNuads3lVI"><div class="empty-tip" style="grid-column:span 2;padding:16px 8px" data-page-node-id="tu5EDfxTNWIycx5HxGDW6k">暂无历史建议，窗口产生建议后次日开始统计</div></div>
-          <div class="rv-scroll" style="max-height:50vh" data-page-node-id="i4RJ77n5FKDmSbVLVUqnyP">
-            <table class="rv-tbl" data-page-node-id="2kiYjPjn1ORCZHRTw7jQD1">
-              <thead data-page-node-id="y5RBde34cvP6XkI8eK23PX"><tr data-page-node-id="gIa5xAJtIx5WpNO6650prR"><th data-page-node-id="oar8AUZ0lO0AcAt793FLkt">日期/标的</th><th data-page-node-id="pAJDv3fTPBoVQfAkIKffXU">建议价</th><th data-page-node-id="PdoBcbrf7EzYaN85z5Tm5V">次日收盘</th><th data-page-node-id="Qyq5snYHei75rkpE9X6DbW">次日%</th><th data-page-node-id="aPSgY3K5BC8aEv6Gtevawh">达标</th><th data-page-node-id="gQNDGyYT9pm3RuQDm09puL">止损</th><th data-page-node-id="MkY6rfeJy8dU9zNzx9Yzzt">最新%</th><th data-page-node-id="F4eGkQqF6pA3AjKJC1TfZY">结果</th></tr></thead>
-              <tbody id="rv-body" data-page-node-id="Ujfd2UAq8Fi4M9wU0faxtN"><tr data-page-node-id="D459HRfVfyiGdW43aAz4xI"><td colspan="8" class="empty-tip" data-page-node-id="veDJvypsLsDUjzitehu9Fp">--</td></tr></tbody>
-            </table>
-          </div>
-          <div class="hint" data-page-node-id="nFVRqftGEpmTm0d4SPr9Uy">口径：胜=次日收盘&gt;建议价；达标=次日最高触及目标价；止损=次日最低触及止损位。</div>        </div>
-        <!-- 账本索引（2026-12-12）：界面收敛后，出问题从这里查账 -->
-        <div class="panel" id="ledger-panel" style="margin-top:12px">
+
+        <!-- 游资存续（2026-12-14）：横截面只看"今天谁买了多少"，这里看时间维度 ——
+             这个游资在这只票里待了几天、今天是加仓还是走人、这个人的买点历史上准不准。 -->
+        <div class="panel" id="lt-panel" style="margin-top:14px">
           <div class="panel-hd">
-            <h3>📒 账本索引 · 出问题从这里查</h3>
-            <span class="refresh-note" id="ledger-updated">--</span>
+            <h3>🏦 游资存续</h3>
+            <span style="display:flex;gap:10px;align-items:center">
+              <a id="lt-report-link" href="#" target="_blank" style="font-size:12px;color:#2563eb;text-decoration:none;font-weight:600;display:none">📄 游资存续日报</a>
+              <span class="refresh-note" id="lt-status">加载中…</span>
+            </span>
           </div>
-          <div id="ledger-body"><div class="empty-tip" style="padding:10px">加载中…</div></div>
-          <div class="evo-note">界面只留盯盘与复盘，但每个已转后台的模块都在这里留了一条账：谁记的、多少条、最后更新。
-            信号账（signal_events）→ 进化账（evo_report）→ 计划账（review_plans）→ 执行账（pending_confirm），一条链可追到单。</div>
+          <div style="padding:10px 12px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <b style="font-size:13px">🔒 连续持仓（同一席位在同一只票待满 3 个交易日以上）</b>
+              <span class="hint" style="margin-left:auto">连续天数长 + 今日仍在加仓 = 主线资金；今日转净卖 = 走人信号</span>
+            </div>
+            <div class="rv-scroll" style="max-height:40vh">
+              <table class="rv-tbl"><thead><tr>
+                <th>游资 / 席位</th><th>个股</th><th>连续</th><th>累计净额</th><th>今日</th><th>态度</th><th>1日胜率</th>
+              </tr></thead><tbody id="lt-hold"><tr><td colspan="7" class="empty-tip">加载中…</td></tr></tbody></table>
+            </div>
+          </div>
+          <details style="border-top:1px solid #eaeef2;padding:10px 12px">
+            <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#b45309">⚠️ 走人信号 <span class="hint" id="lt-out-n">--</span></summary>
+            <div class="rv-scroll" style="max-height:30vh;margin-top:8px">
+              <table class="rv-tbl"><thead><tr>
+                <th>游资 / 席位</th><th>今日净额</th><th>在哪些票上卖</th><th>该席位近40次1日均涨</th>
+              </tr></thead><tbody id="lt-out"><tr><td colspan="4" class="empty-tip">--</td></tr></tbody></table>
+            </div>
+          </details>
+          <details style="border-top:1px solid #eaeef2;padding:10px 12px">
+            <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#475569">📇 游资画像 <span class="hint">历史买点质量：这个人上榜买入之后，票通常怎么走</span></summary>
+            <div class="rv-scroll" style="max-height:32vh;margin-top:8px">
+              <table class="rv-tbl"><thead><tr>
+                <th>游资 / 席位</th><th>样本</th><th>1日均涨</th><th>1日胜率</th><th>3日均涨</th><th>5日均涨</th><th>风格</th>
+              </tr></thead><tbody id="lt-profile"><tr><td colspan="7" class="empty-tip">--</td></tr></tbody></table>
+            </div>
+          </details>
+          <details style="border-top:1px solid #eaeef2;padding:10px 12px">
+            <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#0f766e">🗺️ 个股游资地图 <span class="hint" id="lt-stock-n">--</span></summary>
+            <div id="lt-stock-body" style="margin-top:8px"><div class="empty-tip">加载中…</div></div>
+          </details>
         </div>
       </section>
 
@@ -6120,12 +6100,8 @@ function loadGateHealth() {
     if (!d || !d.message) { bar.style.display = 'none'; return; }
     const lv = d.level || 'ok';
     if (lv === 'ok') {
-      // 健康时只给一行淡提示，不做成告警样式（避免"狼来了"式疲劳）
-      bar.style.display = 'block';
-      bar.style.background = '#eaf3de';
-      bar.style.border = '1px solid #97c459';
-      bar.style.color = '#27500a';
-      bar.innerHTML = `✅ <b>复盘闸门</b> ${esc(d.message)}`;
+      bar.style.display = 'none';  // 健康状态并入作战页头，只在异常时占视线
+      return;
     } else {
       const bg = lv === 'error' ? '#fcebeb' : '#faeeda';
       const fg = lv === 'error' ? '#791f1f' : '#633806';
@@ -6143,7 +6119,187 @@ function loadGateHealth() {
   }).catch(() => { bar.style.display = 'none'; });
 }
 
+let _rcBriefTimer = null;
+function loadReviewBrief() {
+  if (_rcBriefTimer) { clearTimeout(_rcBriefTimer); _rcBriefTimer = null; }
+  fetch('/api/review_brief').then(r => r.json()).then(d => {
+    if (!d.ok) throw new Error(d.error || '复盘数据加载失败');
+    const dec = d.decision || {}, last = (d.summary || {}).last || {};
+    const target = String(d.target_date || '');
+    const targetText = target.length === 8 ? `${target.slice(0,4)}-${target.slice(4,6)}-${target.slice(6,8)}` : '--';
+    $('rc-title').textContent = `${d.is_next ? '明日' : '今日'}作战 · ${targetText}`;
+    $('rc-status').textContent = `${dec.stage || '--'}段 · ${dec.mode === 'enforce' ? '闸门生效' : (dec.mode === 'shadow' ? '只记录' : '闸门缺失')}`;
+    const rl = $('rc-report-link');
+    if (rl && d.report_url) { rl.href = d.report_url; rl.style.display = 'inline'; }
+
+    const hard = !!dec.hard_block;
+    const bannerBg = hard ? '#fff1f0' : '#eef6ff';
+    const bannerBd = hard ? '#e24b4a' : '#378add';
+    const bannerFg = hard ? '#8b1e1e' : '#0c447c';
+    const newCap = dec.new_position_cap_pct == null ? '--' : dec.new_position_cap_pct + '%';
+    const single = dec.single_pos_cap_pct == null ? '--' : dec.single_pos_cap_pct + '%';
+    const picks = dec.max_picks == null ? '--' : dec.max_picks;
+    const board = dec.max_board_days == null ? '--' : dec.max_board_days + '板';
+    let html = `<div style="border:1px solid ${bannerBd};border-left:5px solid ${bannerBd};background:${bannerBg};border-radius:10px;padding:12px 14px;color:${bannerFg}">
+      <div style="font-size:18px;font-weight:800">${esc(dec.stage || '--')} · ${esc(dec.action || '--')}</div>
+      <div style="font-size:12.5px;line-height:1.6;margin-top:5px">${esc(dec.reason || '')}</div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:9px;font-size:12.5px">
+        <span>新开仓上限 <b style="font-size:18px">${newCap}</b></span>
+        <span>单票 <b>${single}</b></span><span>最多 <b>${picks}</b> 只</span><span>最高 <b>${board}</b></span>
+      </div>
+      ${hard && dec.total_position_cap_pct != null ? `<div style="font-size:11px;margin-top:5px;color:#7a4b4b">现有持仓总仓硬顶 ${dec.total_position_cap_pct}% 是风险约束，不是可用来试错的买入额度。</div>` : ''}
+    </div>`;
+    const evidence = [
+      ['涨停 / 跌停', `${last.zt ?? '--'} / ${last.dt ?? '--'}`],
+      ['炸板率 / 封板率', `${last.zb_rate ?? '--'}% / ${last.seal_rate ?? '--'}%`],
+      ['最高板 / 断层', `${last.max_board ?? '--'}板 / ${last.gap ?? '--'}`],
+      ['昨涨停溢价 / 红盘率', `${last.prev_zt_premium ?? '--'}% / ${last.prev_zt_red_rate ?? '--'}%`],
+    ];
+    html += `<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:9px">${evidence.map(([k,v]) =>
+      `<div style="background:#f8fafc;border:1px solid #e6ebf1;border-radius:8px;padding:7px 9px"><div style="font-size:11px;color:#64748b">${k}</div><div style="font-size:14px;font-weight:700;margin-top:2px">${v}</div></div>`).join('')}</div>`;
+    if ((dec.avoid || []).length) {
+      html += `<div style="font-size:12px;color:#7a4b12;background:#fff8e6;border-radius:8px;padding:8px 10px;margin-top:8px">${dec.avoid.map(x => `• ${esc(x)}`).join('<br>')}</div>`;
+    }
+    if ((dec.pending_sell || []).length) {
+      html += `<div style="font-size:12px;color:#a40e26;background:#fcebeb;border-radius:8px;padding:8px 10px;margin-top:8px"><b>先处理未执行卖出：</b>${dec.pending_sell.map(x => `${esc(x.name || '')} ${esc(x.action || '')}`).join('；')}</div>`;
+    }
+    if (!dec.gate_ready) html += '<div class="empty-tip" style="margin-top:8px">当日生效闸门缺失：观察清单可用来监控，但不能据此开仓。</div>';
+    $('rc-decision').innerHTML = html;
+
+    const mon = d.monitor || {};
+    $('rc-monitor').textContent = `${mon.count || 0} 只 · ${mon.text || ''}`;
+    const poolName = {A:'A 修复', B:'B 接力', C:'C 事件', W:'情绪风向'};
+    const ws = d.watch || [];
+    $('rc-watch').innerHTML = ws.length ? ws.map(w => {
+      const q = w.quote || {}, pct = q.pct;
+      const qtxt = q.price == null ? '--' : `<b>${q.price}</b><br><span style="color:${(pct || 0) >= 0 ? '#dc2626' : '#16a34a'}">${pct == null ? '' : (pct > 0 ? '+' : '') + pct + '%'}</span>`;
+      const src = `${poolName[w.pool] || w.pool || ''}${w.wind_tag && w.pool !== 'W' ? `<br><span class="hint">${esc(w.wind_tag)}</span>` : ''}`;
+      const trigger = w.trigger_price != null
+        ? `触发 <b>${w.trigger_price}</b>${w.stop_price != null ? ` · 止损 ${w.stop_price}` : ''}<br>${esc(w.buy_method || '')}`
+        : esc(w.buy_method || '只看竞价和板块联动');
+      const invalid = `${esc(w.invalidate || '--')}${w.excluded_reason ? `<br><span style="color:#a40e26">${esc(w.excluded_reason)}</span>` : ''}`;
+      const actColor = w.action === '等触发' ? '#0c447c' : '#6b4f12';
+      return `<tr><td><b>${esc(w.name || '')}</b><br><span class="hint">${esc(w.code || '')}</span></td>
+        <td>${src}</td><td>${qtxt}</td><td style="min-width:190px">${esc(w.thesis || '')}</td>
+        <td style="min-width:210px">${trigger}</td><td style="min-width:180px">${invalid}</td>
+        <td><span style="color:${actColor};font-weight:700;white-space:nowrap">${esc(w.action || '')}</span></td></tr>`;
+    }).join('') : '<tr><td colspan="7" class="empty-tip">暂无观察标的</td></tr>';
+    $('rc-quote-at').textContent = `${mon.window || ''}${mon.quote_at ? ' · 行情 ' + mon.quote_at : ''}`;
+
+    const ls = d.ledger_summary || {};
+    $('rc-ledger-sum').textContent = ls.days ? `近 ${ls.days} 日触发率 ${ls.trigger_rate}% · 触发后均收益 ${ls.avg_ret}%` : '暂无对账';
+    const rec = (d.ledger || []).slice(-1)[0] || {};
+    const rows = rec.rows || [];
+    $('rc-ledger').innerHTML = rows.length ? rows.map(r => `<tr><td>${esc(rec.settle_date || '')}</td><td>${esc(r.pool || '')}</td>
+      <td>${esc(r.name || '')} <span class="hint">${esc(r.code || '')}</span></td><td>${r.hit ? '✅' : '—'}</td>
+      <td style="color:${(r.ret_pct || 0) >= 0 ? '#dc2626' : '#16a34a'}">${r.ret_pct == null ? '--' : r.ret_pct + '%'}</td>
+      <td>${esc(r.verdict || '')}</td><td>${esc(r.error_type || '--')}</td></tr>`).join('')
+      : '<tr><td colspan="7" class="empty-tip">暂无对账明细</td></tr>';
+  }).catch(e => {
+    $('rc-status').textContent = '加载失败';
+    $('rc-decision').innerHTML = `<div class="empty-tip">复盘加载失败：${esc(String(e.message || e))}</div>`;
+  }).finally(() => { _rcBriefTimer = setTimeout(loadReviewBrief, 30000); });
+}
+
+// 🏦 游资存续（2026-12-14）：横截面看"今天谁买了多少"，时间维度看"这个游资还在不在"。
+// 数据来自 lhb_track.py（17:35 复盘链），一家游资常动用多个营业部，连续天数比单日金额更说明问题。
+function loadLhbTrack() {
+  const setStatus = (t) => { const el = $('lt-status'); if (el) el.textContent = t; };
+  fetch('/api/lhb_track').then(r => r.json()).then(d => {
+    if (!d.ok) {
+      setStatus(d.message || '暂无数据');
+      const h = $('lt-hold');
+      if (h) h.innerHTML = `<tr><td colspan="7" class="empty-tip">${esc(d.message || '今日尚未生成')}</td></tr>`;
+      return;
+    }
+    setStatus((d.stale ? '⚠️ 非今日 · ' : '') + d.date + ' · 追踪 ' + (d.n_seats || 0) + ' 席位');
+    const link = $('lt-report-link');
+    if (link) { link.href = '/reports/lhb_track_' + d.date + '.md'; link.style.display = 'inline'; }
+
+    const seats = d.seats || [];
+    const rmb = v => (v > 0 ? '+' : '') + Number(v || 0).toFixed(2);
+    const col = v => v > 0 ? '#dc2626' : (v < 0 ? '#16a34a' : '#64748b');
+    const actCol = { '加仓': '#dc2626', '减仓': '#b45309', '离场': '#16a34a', '做T': '#475569', '今日未上榜': '#94a3b8' };
+
+    // 1) 连续持仓：同一席位在同一只票上待满 3 天
+    const rows = [];
+    seats.forEach(s => (s.holds || []).forEach(h => { if (h.days >= 3) rows.push({ s, h }); }));
+    rows.sort((a, b) => b.h.days - a.h.days || b.h.cum_net - a.h.cum_net);
+    const hb = $('lt-hold');
+    if (hb) hb.innerHTML = rows.length ? rows.slice(0, 30).map(({ s, h }) => {
+      const name = (s.aliases && s.aliases[0]) || s.seat_short;
+      const w = s.profile ? s.profile.d1_win : null;
+      return `<tr>
+        <td><b>${esc(name)}</b>${(s.aliases || []).length ? `<br><span class="hint">${esc(s.seat_short)}</span>` : ''}</td>
+        <td><b>${esc(h.name || '')}</b><br><span class="hint">${esc(h.code || '')}</span></td>
+        <td><b style="font-size:15px">${h.days}</b> 天<br><span class="hint">${esc(h.first_seen || '')} 起</span></td>
+        <td style="color:${col(h.cum_net)}"><b>${rmb(h.cum_net)}</b> 亿</td>
+        <td style="color:${col(h.today_net)}">${rmb(h.today_net)} 亿</td>
+        <td><b style="color:${actCol[h.action] || '#475569'}">${esc(h.action || '')}</b></td>
+        <td>${w == null ? '--' : w.toFixed(1) + '%'}</td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="7" class="empty-tip">今日没有连续 3 天以上的持仓席位</td></tr>';
+
+    // 2) 走人信号：今日净卖的席位
+    const outs = seats.filter(s => Number(s.today_net || 0) < 0);
+    const on = $('lt-out-n'); if (on) on.textContent = outs.length + ' 路净卖';
+    const ob = $('lt-out');
+    if (ob) ob.innerHTML = outs.length ? outs.map(s => {
+      const name = (s.aliases && s.aliases[0]) || s.seat_short;
+      const d1 = s.profile ? s.profile.d1_avg : null;
+      const sold = (s.holds || []).filter(h => Number(h.today_net || 0) < 0)
+        .map(h => esc(h.name) + '(' + rmb(h.today_net) + ')').join('、') || '—';
+      return `<tr><td><b>${esc(name)}</b></td>
+        <td style="color:#16a34a"><b>${rmb(s.today_net)}</b> 亿</td>
+        <td>${sold}</td>
+        <td>${d1 == null ? '--' : (d1 > 0 ? '+' : '') + d1.toFixed(2) + '%'}</td></tr>`;
+    }).join('') : '<tr><td colspan="4" class="empty-tip">今日无净卖席位</td></tr>';
+
+    // 3) 游资画像：历史买点质量
+    const prof = seats.filter(s => s.profile && s.profile.n >= 10)
+      .sort((a, b) => (b.profile.d1_avg == null ? -99 : b.profile.d1_avg) - (a.profile.d1_avg == null ? -99 : a.profile.d1_avg));
+    const pc = v => v == null ? '--' : `<span style="color:${col(v)}">${(v > 0 ? '+' : '') + Number(v).toFixed(2)}%</span>`;
+    const pb = $('lt-profile');
+    if (pb) pb.innerHTML = prof.length ? prof.slice(0, 25).map(s => {
+      const q = s.profile, name = (s.aliases && s.aliases[0]) || s.seat_short;
+      return `<tr><td><b>${esc(name)}</b></td><td>${q.n}</td><td>${pc(q.d1_avg)}</td>
+        <td>${q.d1_win == null ? '--' : Number(q.d1_win).toFixed(1) + '%'}</td>
+        <td>${pc(q.d3_avg)}</td><td>${pc(q.d5_avg)}</td><td>${esc(q.style || '')}</td></tr>`;
+    }).join('') : '<tr><td colspan="7" class="empty-tip">样本不足（近 40 次净买少于 10 次）</td></tr>';
+
+    // 4) 个股游资地图：这只票是谁在做、谁在走
+    const sv = d.stocks || [];
+    const sn = $('lt-stock-n'), sb = $('lt-stock-body');
+    if (sn) sn.textContent = sv.length ? sv.length + ' 只票' : '未生成';
+    if (sb) sb.innerHTML = sv.length ? sv.map(v => {
+      const rows2 = (v.seats || []).slice(0, 10).map(s => {
+        const nm = (s.aliases && s.aliases[0]) || s.seat_short;
+        return `<tr>
+          <td><b>${esc(nm)}</b></td>
+          <td><b>${s.days}</b> 天</td>
+          <td>${Number(s.buy || 0).toFixed(2)} / ${Number(s.sell || 0).toFixed(2)}</td>
+          <td style="color:${col(s.net)}"><b>${rmb(s.net)}</b></td>
+          <td style="color:${col(s.recent_net)}">${rmb(s.recent_net)}</td>
+          <td>${esc(String(s.last_seen || '').slice(4))}</td>
+        </tr>`;
+      }).join('');
+      return `<div style="margin-bottom:14px">
+        <div style="font-size:13px;font-weight:700;margin-bottom:5px">${esc(v.name)} <span class="hint">${esc(v.code)} · 近 ${v.days} 个交易日</span></div>
+        <div class="rv-scroll" style="max-height:26vh">
+          <table class="rv-tbl"><thead><tr>
+            <th>席位 / 游资</th><th>上榜</th><th>累计买/卖</th><th>累计净额</th><th>最近3日</th><th>最后出现</th>
+          </tr></thead><tbody>${rows2}</tbody></table>
+        </div>
+      </div>`;
+    }).join('') : '<div class="empty-tip">今日未生成个股地图</div>';
+  }).catch(e => {
+    console.warn('lhb track', e);
+    setStatus('游资追踪连接失败');
+  });
+}
+
 function loadReviewMode() {
+  loadLhbTrack();
   fetch('/api/review_deep').then(r => r.json()).then(d => {
     if (d.error) {
       $('rm-cycle-body').innerHTML = `<div class="empty-tip">复盘模式引擎异常：${esc(d.error)}</div>`;
@@ -6258,7 +6414,7 @@ function toggleRmGate() {
     .then(r => r.json()).then(d => {
       if (!d.ok) { toast('⛔ ' + (d.error || '切换失败'), 5000); return; }
       toast(`🔒 复盘闸门模式 → ${d.mode === 'shadow' ? 'shadow（只记录不拦截）' : 'enforce（真拦截）'}`, 4000);
-      loadReviewMode();
+      loadReviewBrief();
     }).catch(e => toast('⛔ 切换失败：' + e, 5000));
 }
 
@@ -6279,7 +6435,7 @@ function loadGateBanner() {
       ${drops.length ? `本次实际剔除 <b>${drops.length}</b> 只：<div style="margin-top:4px">` +
         drops.map(x => `<div class="rg-drop"><span class="nm" style="color:#a40e26">✕ ${esc(x.name || '')}</span><span class="rs">${esc(x.reason || '')}</span></div>`).join('') + '</div>'
         : '本轮无候选被约束'}
-      <div style="margin-top:5px;font-size:11px;color:#57606a">来源：T 日复盘模式（成交明细见「📋 复盘模式」tab）</div>
+      <div style="margin-top:5px;font-size:11px;color:#57606a">来源：T 日复盘；次日操作结论与观察清单见「📋 复盘模式」</div>
     </div>`;
   }).catch(() => { el.innerHTML = ''; });
 }
@@ -7396,7 +7552,7 @@ function switchSection(name) {
   else if (name === 'sprite') { _spUnread = 0; spBadge(); loadSprite(true); }
   else if (name === 'zt') { pollDashboard(); loadFirstboardSetup(); }
   else if (name === 'gjd') loadGJD(false);
-  else if (name === 'review') { loadReviewMode(); loadDailyReview(); loadGateHealth(); loadReviewCore(); loadLedger(); loadEvo(); }
+  else if (name === 'review') { loadGateHealth(); loadReviewBrief(); }
   else if (name === 'evo') loadEvo();
   else if (name === 'mind') loadMind();
   else if (name === 'watchlist') loadWatchlist();
@@ -8094,7 +8250,6 @@ setTimeout(() => loadResonance(), 2500);     // ADR-0055 交叉共振：延迟�
 loadPortfolio();
 loadAdvisor();
 loadDragon();
-loadDailyReview();
 loadLinkage();                    // M4 联动观察（启动即拉一次，便于点击时数据已就绪）
 // 2026-10-19：闸门健康度启动即拉一次，异常无需点开复盘区也能看到
 loadGateHealth();
@@ -8112,7 +8267,6 @@ loadThemeArb(true);                 // 启动即拉一次（侧栏徽标计数�
 spInit();                           // M7 短线精灵：偏好开关 + 行点击委托（弹窗轮询已在上面 setInterval）
 loadSprite(true);                   // 启动即拉一次（首次会用 localStorage 游标避免重弹历史）
 loadPositionWatch(true);            // M9 持仓盯盘：启动即拉一次（同样用 localStorage 游标）
-setInterval(loadDailyReview, 300000);
 
 // ================= 构建戳检测（ADR-0023 防 WorkBuddy 内置浏览器快照陈旧） =================
 let _buildIdSeen = (document.getElementById('build-tag')?.textContent || '').replace(/^build\s*/, '').trim() || null;
@@ -8445,21 +8599,5 @@ function dismissConfirmModal() {
 })();
 </script>
 
-<script>
-/* 2026-12-12 两页收敛：进化面板并入「复盘」页，排在账本索引之前 */
-(function(){
-  var evoSec=document.querySelector('.wb-section[data-section="evo"]');
-  var revSec=document.querySelector('.wb-section[data-section="review"]');
-  var lp=document.getElementById('ledger-panel');
-  if(!evoSec||!revSec) return;
-  var p=evoSec.querySelector('.panel');
-  if(p&&lp) revSec.insertBefore(p,lp);
-  else if(p) revSec.appendChild(p);
-  evoSec.remove();
-  // 派单诊断属于「出问题排查」，跟着账本一起进复盘页，不占盯盘视线
-  var diag=document.getElementById('adv-dispatch-diag');
-  if(diag&&lp&&revSec) revSec.insertBefore(diag,lp);
-})();
-</script>
 </body>
 </html>

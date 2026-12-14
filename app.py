@@ -313,7 +313,78 @@ fadv = fut_advisor.instance(fs=fut_strategy)  # M6 超短顾问（消费 fut_str
 brank = board_rank.instance()  # M7 板块榜（腾讯官方涨速，喂 sprite）
 tboard = theme_board.instance()  # M10 细分题材反向索引（缓存优先，失败降级行业兜底）
 
-# M7 短线精灵：注入「关注股」来源（自选股池 + 持仓）→ 这些股的任何异动弹最高级提醒
+def _current_review_plan():
+    """返回当前该执行/准备的三池计划：盘中看今日，收盘后看下一交易日。"""
+    import review_core as rc
+    now = datetime.now()
+    today = now.strftime("%Y%m%d")
+    plan_today = rc.load_plan(today)
+    if now.hour * 60 + now.minute < 15 * 60 + 5:
+        return plan_today
+    plan_next = rc.load_plan(rc.next_trade_date(today))
+    return plan_next or plan_today or {}
+
+
+def _gate_for_plan(plan):
+    """只返回与计划生效日一致的闸门，避免把昨日约束贴到明日计划上。"""
+    import review_gate as rg
+    target = str((plan or {}).get("for_date") or "")
+    if len(target) != 8:
+        # 三池生成失败时仍可使用当日/次日有效闸门的风向标，绝不回退到旧日期。
+        gate = rg.load_gate(strict=False)
+        asof = str((gate or {}).get("asof") or "").replace("-", "")
+        return gate if len(asof) == 8 and asof >= datetime.now().strftime("%Y%m%d") else None
+    try:
+        day = datetime.strptime(target, "%Y%m%d").date()
+        return rg.load_gate(day)
+    except Exception:
+        return None
+
+
+def _review_watch_items(plan, gate):
+    """三池交易观察 + 闸门情绪风向，按代码去重；只读，不产生交易指令。"""
+    out, by_code = [], {}
+    for pool in ("A", "B", "C"):
+        for x in (((plan or {}).get("pools") or {}).get(pool) or []):
+            code = "".join(ch for ch in str(x.get("code") or "") if ch.isdigit())
+            if not code or code in by_code:
+                continue
+            row = {k: x.get(k) for k in
+                   ("code", "name", "pool", "tag", "thesis", "trigger_price",
+                    "trigger_note", "buy_method", "stop_price", "size_pct", "invalidate")}
+            row.update({"code": code, "role": "交易观察", "wind_tag": "",
+                        "excluded_reason": ""})
+            by_code[code] = row
+            out.append(row)
+    focus_rows = list((gate or {}).get("focus") or [])
+    focus_rows += list((gate or {}).get("focus_excluded") or [])
+    for f in focus_rows:
+        code = "".join(ch for ch in str(f.get("code") or f.get("symbol") or "") if ch.isdigit())
+        if not code:
+            continue
+        excluded = str(f.get("excluded_reason") or "")
+        if code in by_code:
+            row = by_code[code]
+            row["wind_tag"] = f.get("kind_label") or "情绪风向"
+            row["excluded_reason"] = excluded
+            row["role"] = "计划＋风向"
+            continue
+        row = {
+            "code": code, "name": f.get("name") or "", "pool": "W",
+            "tag": f.get("kind_label") or "情绪风向", "thesis": f.get("why") or "",
+            "trigger_price": None, "trigger_note": "",
+            "buy_method": "只看竞价强弱和板块联动，不作为独立买入信号",
+            "stop_price": None, "size_pct": 0,
+            "invalidate": excluded or "竞价或板块走弱时，作为市场降仓信号",
+            "role": "情绪风向", "wind_tag": f.get("kind_label") or "情绪风向",
+            "excluded_reason": excluded,
+        }
+        by_code[code] = row
+        out.append(row)
+    return out
+
+
+# M7 短线精灵：自选 + 持仓 + 复盘观察标的均进入重点监控。
 def _sprite_focus():
     codes = set()
     try:
@@ -327,6 +398,13 @@ def _sprite_focus():
 
     except Exception as _e:
         log_util.quiet_warn("app.py:127", _e)
+
+    try:
+        plan = _current_review_plan()
+        gate = _gate_for_plan(plan)
+        codes |= {w["code"] for w in _review_watch_items(plan, gate) if w.get("code")}
+    except Exception as _e:
+        log_util.quiet_warn("app.py:review_focus", _e)
 
     return codes
 
@@ -916,6 +994,103 @@ def api_gjd():
         except Exception as e:
             print(f"[gjd] 手动刷新失败: {type(e).__name__}: {e}")
     return jsonify(snap)
+
+
+@app.route("/api/review_brief")
+def api_review_brief():
+    """明日作战唯一数据源：操作结论 + 盘前观察 + 最近对账，纯读本地账与行情缓存。"""
+    import review_core as rc
+    try:
+        now = datetime.now()
+        today = now.strftime("%Y%m%d")
+        plan = _current_review_plan() or {}
+        gate = _gate_for_plan(plan) or {}
+        posture = plan.get("posture") or {}
+        summary = rc.series_summary(20)
+        last = summary.get("last") or {}
+        target = str(plan.get("for_date") or (gate.get("asof") or "").replace("-", "")
+                     or rc.next_trade_date(today))
+
+        plan_cap = posture.get("position_cap_pct")
+        gate_cap = gate.get("position_cap_pct")
+        hard = bool(gate.get("hard_block")) or plan_cap == 0
+        if not plan or hard:
+            new_cap = 0
+        elif plan_cap is not None:
+            new_cap = plan_cap
+        else:
+            new_cap = gate_cap
+        stage = gate.get("stage") or posture.get("stage") or last.get("stage") or "观察"
+        if not plan:
+            action = "等待复盘计划"
+            reason = "尚未生成可执行的三池计划，不根据旧名单操作。"
+        elif hard:
+            action = "不开新仓，只观察"
+            reason = gate.get("reason") or posture.get("note") or "退潮防守，等待下一轮信号。"
+        else:
+            action = "等待触发，不提前抢跑"
+            reason = gate.get("reason") or posture.get("note") or "只按预设触发条件执行。"
+        if hard:
+            avoid = ["不接力、不低吸、不抄底；观察标的触及触发价也不开仓",
+                     "只执行持仓风控；总仓硬顶不等于可用买入额度"]
+        else:
+            avoid = list(gate.get("avoid") or [])
+
+        watch = _review_watch_items(plan, gate)
+        rows, rows_at = md.get_full_rows()
+        quotes = {str(r.get("code")): r for r in (rows or []) if r.get("code")}
+        for w in watch:
+            q = quotes.get(w["code"]) or {}
+            w["quote"] = {k: q.get(k) for k in
+                          ("price", "pct", "open", "prev_close", "amount_yi", "vol_ratio")}
+            if hard or (w.get("size_pct") or 0) <= 0 or w.get("excluded_reason"):
+                w["action"] = "只观察"
+            elif w.get("pool") == "W":
+                w["action"] = "看情绪"
+            else:
+                w["action"] = "等触发"
+
+        hm = now.hour * 100 + now.minute
+        if not watch:
+            monitor_text = "暂无观察标的"
+        elif target > today:
+            monitor_text = "已纳入次日 09:15 竞价监控"
+        elif hm < 915:
+            monitor_text = "待 09:15 开始竞价监控"
+        elif hm < 930:
+            monitor_text = "竞价监控中"
+        elif hm <= 1500:
+            monitor_text = "盘中重点异动监控中"
+        else:
+            monitor_text = "今日监控已结束"
+        quote_at = (datetime.fromtimestamp(rows_at).strftime("%Y-%m-%d %H:%M:%S")
+                    if rows_at else "")
+        return jsonify({
+            "ok": True, "today": today, "target_date": target,
+            "is_next": target > today, "generated_at": now.strftime("%F %T"),
+            "decision": {
+                "stage": stage, "action": action, "reason": reason,
+                "hard_block": hard, "new_position_cap_pct": new_cap,
+                "total_position_cap_pct": gate_cap if gate_cap is not None else new_cap,
+                "single_pos_cap_pct": 0 if hard else gate.get("single_pos_cap_pct"),
+                "max_picks": 0 if hard else gate.get("max_picks"),
+                "max_board_days": gate.get("max_board_days"),
+                "mode": gate.get("mode") or "missing", "gate_ready": bool(gate),
+                "avoid": avoid, "pending_sell": gate.get("pending_sell") or [],
+            },
+            "plan": {"for_date": plan.get("for_date"), "source_date": plan.get("source_date"),
+                     "counts": plan.get("counts") or {}, "exit_rules": plan.get("exit_rules") or []},
+            "watch": watch,
+            "monitor": {"text": monitor_text, "count": len(watch),
+                        "window": "09:15–09:30 竞价观察；09:30 后重点异动提醒",
+                        "quote_at": quote_at,
+                        "quote_label": "竞价/现价" if target <= today else "最近收盘参考"},
+            "summary": summary,
+            "ledger": rc.ledger(3), "ledger_summary": rc.ledger_summary(20),
+            "report_url": (f"/reports/review_daily_{last.get('date')}.md" if last.get("date") else ""),
+        })
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}"})
 
 
 @app.route("/api/review_core")
@@ -2292,6 +2467,26 @@ def api_gate_health():
     except Exception as e:
         return jsonify({"ok": False, "level": "error",
                         "message": "闸门健康度检测失败: %s" % e})
+
+
+@app.route("/api/lhb_track")
+def api_lhb_track():
+    """游资存续追踪（2026-12-14 新增）：谁还在拿、谁走了、这个人的买点靠不靠谱。
+
+    数据由 lhb_track.py 在 17:35 复盘链里落盘。缺失时返回 ok=False 而不抛错，
+    避免没跑龙虎榜的日子整块面板报红。
+    """
+    p = config.BASE_DIR / "data" / "lhb_track.json"
+    if not p.exists():
+        return jsonify({"ok": False, "message": "今日尚未生成游资追踪（17:35 复盘后产出）"})
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        d["ok"] = True
+        d["stale"] = d.get("date") != datetime.now().strftime("%Y-%m-%d")
+        return jsonify(d)
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "message": "游资追踪读取失败: %s" % e})
 
 
 @app.route("/api/mind")

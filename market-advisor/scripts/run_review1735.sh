@@ -69,9 +69,13 @@ elif [ "$RC" = "0" ]; then
   "$PY" -u lhb_seats.py "$_rc_date" 2>&1 | tee -a "$LOG"
   # 游资存续追踪（2026-12-14）：从"今天谁买了"进到"这个游资还在不在、待了几天"。
   # 单席位历史要走 300+ 页分页，第一次全量约 15 分钟，之后走 data/lhb_seat_hist 缓存。
-  # 个股地图自动挑当日净买最大的 5 只票，失败不阻断补 C 池。
+  # 个股地图自动挑「连板最高的 3 只 + 成交 10 亿以上换手最高的 2 只」，失败不阻断补 C 池。
   print -r -- "----- $(date '+%F %T') 游资存续追踪 -----" | tee -a "$LOG"
   "$PY" -u lhb_track.py "$_rc_date" 2>&1 | tee -a "$LOG"
+  # 次日竞价盯盘清单（2026-12-14）：当日封单额度 TOP10 写进 config/auction_watch.json，
+  # 次日 09:14 的 run_auction.sh 直接读它 —— 换票不用改代码。失败不阻断补 C 池。
+  print -r -- "----- $(date '+%F %T') 次日竞价盯盘清单（封单 TOP10）-----" | tee -a "$LOG"
+  "$PY" -u auction_pick.py "$_rc_date" 2>&1 | tee -a "$LOG"
   print -r -- "----- $(date '+%F %T') 复盘闭环：用龙虎榜补 C 池（源日期 $_rc_date）-----" | tee -a "$LOG"
   "$PY" -u review_core.py --plan "$_rc_date" 2>&1 | tee -a "$LOG"
   print -r -- "----- $(date '+%F %T') C 池补齐结束 rc=${pipestatus[1]} -----" | tee -a "$LOG"

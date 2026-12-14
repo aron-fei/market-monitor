@@ -1,0 +1,8 @@
+{
+  "_readme": "竞价盯盘清单模板。正常运行由 auction_pick.py 每日按封单额度 TOP10 生成到 data/auction_watch.json（不入库）；只在自动生成失败时作为兜底。",
+  "date": "2026-12-14",
+  "stocks": [
+    {"code": "600797", "name": "浙大网新", "seat_fund": 896372059, "prev_amt": 157960583, "boards": 3, "seal_pct": 9.8},
+    {"code": "002432", "name": "九安医疗", "seat_fund": 401371361, "prev_amt": 407217712, "boards": 2, "seal_pct": 1.4}
+  ]
+}

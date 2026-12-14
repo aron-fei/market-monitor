@@ -20,7 +20,8 @@ from datetime import datetime, timedelta
 
 import config
 
-WATCH_FILE = config.BASE_DIR / "config" / "auction_watch.json"
+WATCH_FILE = config.BASE_DIR / "data" / "auction_watch.json"   # auction_pick.py 每日覆盖
+WATCH_FALLBACK = config.BASE_DIR / "config" / "auction_watch.example.json"
 OUT_DIR = config.BASE_DIR / "data"
 REPORT_DIR = config.BASE_DIR / "reports"
 
@@ -78,8 +79,11 @@ def judge(q: dict, prev_amt: float) -> dict:
 
 
 def load_watch() -> list:
-    with open(WATCH_FILE, encoding="utf-8") as f:
-        return json.load(f)["stocks"]
+    for p in (WATCH_FILE, WATCH_FALLBACK):
+        if p.exists():
+            with open(p, encoding="utf-8") as f:
+                return json.load(f)["stocks"]
+    raise RuntimeError("盯盘清单不存在：%s" % WATCH_FILE)
 
 
 def snapshot(watch: list) -> list:
@@ -93,6 +97,9 @@ def snapshot(watch: list) -> list:
             rows.append({**w, "err": str(e), "ts": now.strftime("%H:%M:%S")})
             continue
         j = judge(q, w.get("prev_amt", 0))
+        if not in_auction:
+            # 盘后跑出来的"一字"是收盘状态，注释里的分歧判断只对竞价有效，不能混着用
+            j = {"state": "盘后快照", "ratio": 0.0, "note": "竞价结论以 9:15-9:25 实时快照为准", "at_limit": j["at_limit"]}
         rows.append(
             {
                 "code": w["code"],

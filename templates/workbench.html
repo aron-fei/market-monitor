@@ -6225,7 +6225,7 @@ let _auTimer = null;
 function loadAuctionLive() {
   const st = $('au-status'), ph = $('au-phase'), sm = $('au-summary'), bd = $('au-body');
   const PHASE = { auction: '· 竞价中 9:15-9:25', pre_open: '· 已定价 9:25-9:30', open: '· 开盘验证 9:30-9:35', idle: '· 非交易时段' };
-  fetch('/api/auction_live').then(r => r.json()).then(d => {
+  fetch('/api/auction_live?t=' + Date.now()).then(r => r.json()).then(d => {
     if (!d.ok) {
       if (st) st.textContent = d.message || '未启动';
       if (sm) sm.textContent = d.message || '竞价台尚未启动（9:14 自动开抓）';
@@ -6270,7 +6270,8 @@ function loadAuctionLive() {
 // 数据来自 lhb_track.py（17:35 复盘链），一家游资常动用多个营业部，连续天数比单日金额更说明问题。
 function loadLhbTrack() {
   const setStatus = (t) => { const el = $('lt-status'); if (el) el.textContent = t; };
-  fetch('/api/lhb_track').then(r => r.json()).then(d => {
+  fetch('/api/lhb_track?t=' + Date.now()).then(r => r.json()).then(d => {
+    try {
     if (!d.ok) {
       setStatus(d.message || '暂无数据');
       const h = $('lt-hold');
@@ -6357,14 +6358,21 @@ function loadLhbTrack() {
         </div>
       </div>`;
     }).join('') : '<div class="empty-tip">今日未生成个股地图</div>';
+    } catch (e) {
+      // 数据到了但渲染炸了，以前只会停在「加载中…」，看不出是前端问题
+      setStatus('⚠️ 渲染出错：' + e.message);
+      if ($('lt-hold')) $('lt-hold').innerHTML = `<tr><td colspan="7" class="empty-tip">面板渲染出错：${esc(e.message)}（数据已到，前端问题）</td></tr>`;
+    }
   }).catch(e => {
     console.warn('lhb track', e);
-    setStatus('游资追踪连接失败');
+    setStatus('游资追踪连接失败（点此重试）');
+    const st = $('lt-status'); if (st) st.style.cursor = 'pointer', st.onclick = loadLhbTrack;
   });
 }
 
 function loadReviewMode() {
-  loadAuctionLive();   // 复盘页第一块：昨天封单 TOP10 今天在竞价里什么状态
+  // 任何一块初始化抛错都不能拖垮整页 —— 否则后面的面板会永远停在「加载中…」
+  try { loadAuctionLive(); } catch (e) { console.warn('auction live init', e); }
   loadLhbTrack();
   fetch('/api/review_deep').then(r => r.json()).then(d => {
     if (d.error) {

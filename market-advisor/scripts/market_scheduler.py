@@ -3905,7 +3905,7 @@ LATE_MAX_PICKS   = 2       # 尾盘/午后布局最多标的数（2026-09-22 由
 # 铁律：该通道为纯增量、可一键关闭；扫描失败/超时一律返回 []，绝不阻断主流程。
 BOTTOM_SURGE_ENABLED = True
 BOTTOM_SURGE_PY      = os.environ.get("MA_BOTTOM_SURGE_PY", os.path.join(MARKET_MONITOR_DIR, "bottom_surge.py"))
-BOTTOM_SURGE_PYTHON  = "/opt/homebrew/anaconda3/bin/python3"
+BOTTOM_SURGE_PYTHON  = os.environ.get("MARKET_PY") or sys.executable
 BOTTOM_SURGE_TOP     = 10          # 取雷达前 N 只并入统一操作池
 BOTTOM_SURGE_TIMEOUT = 60          # 秒；实测整轮(全A快照+150只日K)约 5~6s
 BOTTOM_SURGE_SOURCE  = "底部放量"

@@ -655,7 +655,7 @@ PW_SELL_LOG_FILE = str(REPORTS_DIR / "pw_events.jsonl")  # 建议事件落盘（
 PW_SELL_LOG_ENABLED = True     # 是否落盘建议事件（含 action/reason/时间/是否最终升级）
 # 收盘兜底写库调用的权威脚本（不重复实现平仓逻辑，只调用既有 CLI）
 PW_ADVISOR_SCRIPT = str(MARKET_ADVISOR_SCRIPT)
-PW_ADVISOR_PYTHON = "/opt/homebrew/anaconda3/bin/python3"
+PW_ADVISOR_PYTHON = os.environ.get("MARKET_PY") or str(Path(__file__).resolve().parent / ".venv" / "bin" / "python3")
 PW_REPORTS_DIR = str(REPORTS_DIR)   # 与 market-advisor 共用报告目录
 PW_BACKTEST_DB = ""                                # 空 = 用 PW_REPORTS_DIR/backtest_database.json
 PW_INTERVAL_UI = 5000        # 前端轮询 /api/position_watch 间隔（毫秒）

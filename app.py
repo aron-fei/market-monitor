@@ -1603,7 +1603,6 @@ _LEDGERS = [
     ("signal_perf.json", "首板封板事件次日表现", "review_core"),
     ("gene_board.json", "行业涨停家数历史", "review_core"),
     ("intel_state.json", "情报池/关注池（情报哨兵转后台后的账）", "intel_sentinel"),
-    ("suggestion_state.json", "建议台账状态", "advisor/pulse"),
     ("zt_strength_history.jsonl", "板块强度时序快照", "zt_board_stat"),
     ("gate_history", "每日闸门快照（仓位/只数/连板上限）", "review_gate"),
     ("review_plans", "次日三池计划（A/B/C + if-then）", "review_core.build_plan"),
@@ -2293,72 +2292,6 @@ def api_gate_health():
     except Exception as e:
         return jsonify({"ok": False, "level": "error",
                         "message": "闸门健康度检测失败: %s" % e})
-
-
-@app.route("/api/suggestions", methods=["GET", "POST"])
-def api_suggestions():
-    """复盘建议台账（2026-10-19 新增）：建议的落地入口。
-
-    GET  → {ok, stats, items:[{id, level, title, detail, status, occurrences,
-                                first_date, last_date}]}
-           可选 query：level=P0 / status=pending
-    POST → {"id": "<id>", "status": "accepted"|"implemented"|"dismissed"|"pending",
-            "note": "..."} 更新单条状态
-
-    【设计边界】本接口只读写建议状态台账，**绝不触碰任何策略代码/回测库**。
-    「是否实施」仍由人拍板，这里只解决「哪条还没处理、什么时候提的、复现几次」。
-    """
-    try:
-        import suggestion_ledger as sl
-    except Exception as e:
-        return jsonify({"ok": False, "error": "suggestion_ledger 不可用: %s" % e})
-
-    if request.method == "POST":
-        body = request.get_json(silent=True) or {}
-        sid = str(body.get("id") or "").strip()
-        status = str(body.get("status") or "").strip()
-        note = str(body.get("note") or "")
-        if not sid:
-            return jsonify({"ok": False, "error": "缺少 id"})
-        if status not in sl.STATUSES:
-            return jsonify({"ok": False,
-                            "error": "status 须为 %s" % "/".join(sl.STATUSES)})
-        if sl.set_status(sid, status, note):
-            return jsonify({"ok": True, "id": sid, "status": status,
-                            "status_label": sl.STATUS_LABEL.get(status, status)})
-        return jsonify({"ok": False, "error": "状态写入失败"})
-
-    try:
-        # 【2026-10-21 修】先取**完整**结果用于清理幽灵状态，再做过滤。
-        # 旧代码在过滤后调用 purge_status(过滤后的 id 集) → 把未显示的建议状态全删了
-        # （实测 27 条状态被删到 18 条，待评估从 0 反弹到 9）。
-        all_rows = sl.scan()
-        dropped = sl.purge_status({r["id"] for r in all_rows})
-        rows = all_rows
-        lv = (request.args.get("level") or "").strip()
-        stt = (request.args.get("status") or "").strip()
-        if lv:
-            rows = [r for r in rows if r["level"] == lv]
-        if stt:
-            rows = [r for r in rows if r["status"] == stt]
-
-        stats = {"total": len(rows)}
-        for r in rows:
-            stats[r["level"]] = stats.get(r["level"], 0) + 1
-            stats[r["status"]] = stats.get(r["status"], 0) + 1
-
-        items = [{
-            "id": r["id"], "level": r["level"], "title": r["title"],
-            "detail": r["detail"], "status": r["status"],
-            "status_label": sl.STATUS_LABEL.get(r["status"], r["status"]),
-            "occurrences": r.get("occurrences", 1),
-            "first_date": r.get("first_date"), "last_date": r.get("last_date"),
-            "source": r.get("source"), "note": r.get("note", ""),
-        } for r in rows]
-        return jsonify({"ok": True, "stats": stats, "items": items,
-                        "pruned": dropped})
-    except Exception as e:
-        return jsonify({"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
 
 
 @app.route("/api/mind")

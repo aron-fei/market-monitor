@@ -80,11 +80,10 @@ import + Flask 模板解析路径，收益却只是「目录好看」。定位�
 | **组合与账户** | portfolio.py / portfolio.json | 持仓+实时估值 |
 | | position_watch.py | 持仓实时跟踪+异动弹窗 M9 |
 | **实时指令台** | pulse.py | ★ 盘中指令引擎：涨停→归因（题材/快讯/龙虎榜/板块地位）→结论（可打/观察/等回封）+ 触发价/止损/仓位；板块轮动（新启动/加速/降温/补涨）；持仓二次裁决（板块强不砍坑、板块弱先减半、-7% 硬止损）。纯函数，单测 32 条 |
-| | suggestion_ledger.py | 复盘建议台账 |
 | **情报与题材** | theme_index.py | ★ 题材索引（东财 datacenter `RPT_F10_CORETHEME_BOARDTYPE` 全量 5673 只 / 1031 题材，20h 后台重建）。**push2 概念/行业成分接口在本机长期不通，别再回去调**；`match_names(concept_only=True)` 供情报侧用，避免"汽车/钢铁"这类行业名把行业级消息整板块挂进关注池 |
 | | intel_sentinel.py | ★ 市场信息排头兵（2026-12-12）：财联社/东财/同花顺/新浪快讯 + 新闻联播 + 宏观日历 6 源 → L1/L2/L3 分级 + 利好利空判定 → 题材 → 关注池；关注池个股**加速放量**（5 分钟涨幅/量比/1 分钟涨速/临板）即语音 + 直接落待确认买入单。周末无实时快照不铺候选，避免瞎选 |
 | **进化环** | evo.py | ★ 闭环最后一环（2026-12-12）：sprite 每帧把 tier≥启动的候选按**当日峰值**留一条（含分项因子）→ 15:05 落全市场快照 → 次日回填 close_ret/high_ret/zt_again → 阈值扫描 + 漏报解剖 + 因子区隔度 → `data/evo_report.json`（前端「进化看板」）。**只读不写 config**：降阈值/改权重只出建议，样本 ≥60 且单调才谈自动 |
-| **一次性运维** | apply_manual_sell.py / fix_rj_position_20261021.py / migrate_suggestion_state.py | 历史手工修账（留档，勿日常运行） |
+| **一次性运维** | apply_manual_sell.py / fix_rj_position_20261021.py | 历史手工修账（留档，勿日常运行） |
 
 `market-advisor/scripts/` 内：market_scheduler.py（★ 350KB 主调度器，选股/派单/
 派单/账本/逃生阀全在这）、run_slot.sh /

@@ -43,11 +43,12 @@ REPO_DIR="${REPO_DIR:-${SCRIPT_DIR:h:h}}"     # <仓库>
 for _envf in "$REPO_DIR/config/local.env" "$REPO_DIR/config/secrets.env"; do
   [ -f "$_envf" ] && source "$_envf"
 done
-PY="${MARKET_PY:-/opt/homebrew/anaconda3/bin/python3}"
+PY="${MARKET_PY:-$(command -v python3)}"
+export MARKET_PY="$PY"
 MONITOR_DIR="${MARKET_MONITOR_DIR:-$REPO_DIR}"
 # 2026-11-27 重构：报表默认目录 = 仓库根/reports（单根架构）；旧机软链兼容
 REPORT_DIR="${REPORTS_DIR:-$MONITOR_DIR/reports}"
-# 导出给子进程（review_gate.py / review_deep.py / suggestion_ledger.py）使用
+# 导出给子进程（review_gate.py / review_deep.py）使用
 export REPORTS_DIR="$REPORT_DIR"
 export MARKET_MONITOR_DIR="$MONITOR_DIR"
 RUNNER_LOG="$REPORT_DIR/slot_runner.log"
@@ -200,7 +201,7 @@ import json, os, subprocess, sys, urllib.request
 GATE = os.path.join(os.environ.get("REPORTS_DIR", os.path.join(
     os.path.expanduser(os.environ.get("MARKET_MONITOR_DIR", "~/Work/market-monitor")), "reports")), "trade_gate.json")
 DASH = "http://127.0.0.1:8765/api/dashboard"
-PY = "/opt/homebrew/anaconda3/bin/python3"
+PY = os.environ.get("MARKET_PY") or sys.executable
 MONITOR = os.environ.get("MARKET_MONITOR_DIR", os.path.expanduser("~/Work/market-monitor"))
 REVIEW_GATE = os.path.join(MONITOR, "review_gate.py")
 
@@ -333,10 +334,7 @@ print("[gate_auto] RESULT=OK", flush=True)
 PYEOF
 GATE_RC=$?
 
-# ---- 步骤 5：review_modes 归档 + 台账 ingest（补 WorkBuddy 自动化漏跑时的数据缺口）----
-# 这两件事原本只由 WorkBuddy 应用内自动化驱动，应用离线就断链：
-#   · review_modes/<日期>.json 归档（供次日 verify_yesterday 消费）—— 11-18 起断档
-#   · suggestion_ledger 扫 recap_*.md 入台账（建议台账的唯一新增来源）
+# ---- 步骤 5：review_modes 归档（补自动化漏跑时的数据缺口）----
 # 这里用 review_deep 的 archive() 补归档；archive 在 zt_pool 为空时早退（竞价期产物），
 # 但 15:35 跑时市场已收盘、涨停池有值 → 能正常落档。
 if [ "$GATE_RC" = 0 ]; then
@@ -354,14 +352,6 @@ try:
     print("[gate_auto] review_modes 归档：%s" % (path or "未落档（涨停池为空）"), flush=True)
 except Exception as e:
     print("[gate_auto] WARN review_modes 归档失败: %s" % e, flush=True)
-
-# 台账 ingest：扫 recap_*.md → 建议台账（读多写少，幂等）
-try:
-    import suggestion_ledger as sl
-    rows = sl.scan(verbose=True)
-    print("[gate_auto] 台账 ingest：%d 条建议" % len(rows), flush=True)
-except Exception as e:
-    print("[gate_auto] WARN 台账 ingest 失败: %s" % e, flush=True)
 PYEOF
 fi
 

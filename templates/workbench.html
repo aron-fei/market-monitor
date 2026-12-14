@@ -1550,7 +1550,7 @@
         <div class="wb-nav-item" data-section="pwatch" data-page-node-id="pwNav01">🔭 持仓盯盘 <span class="badge zero" id="pw-badge" data-page-node-id="pwBadge01">0</span><span class="idtag src" title="供票源（卖出侧）：M9 写 pending_sell_confirm → 10:40 唯一卖点">供票</span></div>
         <div class="wb-nav-item" data-section="theme" data-page-node-id="CQNBsryyQDACtEue1qizbj">🎯 题材套利 <span class="badge" id="theme-badge" style="display:none" data-page-node-id="svMDA4ENjgPZDsj5Euhqdx">0</span><span class="idtag src" title="供票源：ADR-0041 题材龙头≥2板触发 → 同题材抢筹成员并入操作池">供票</span></div>
         <div class="wb-nav-item" data-section="zt" data-page-node-id="3Lf8asSUqvS5EIXRubCKC3">🏆 涨停与风险 <span class="badge" id="zt-badge" data-page-node-id="BOt5aYNIS5wvelCjTxMh8D">--</span><span class="idtag bg" title="决策背景：调度器自取选股宝涨停池">背景</span></div>
-        <div class="wb-nav-item" data-section="review" data-page-node-id="iOiBvBCY8dpqCp7dMr5xDd">📋 复盘模式<span class="badge" id="review-sug-badge" title="未处理的复盘建议数">--</span><span class="idtag gate" title="约束源：ADR-0040 写 trade_gate.json → 次日买入闸门">约束</span></div>
+        <div class="wb-nav-item" data-section="review" data-page-node-id="iOiBvBCY8dpqCp7dMr5xDd">📋 复盘模式<span class="idtag gate" title="约束源：ADR-0040 写 trade_gate.json → 次日买入闸门">约束</span></div>
         <div class="wb-nav-item" data-section="evo" data-page-node-id="evoNav01">🧬 进化看板<span class="badge" id="evo-badge" title="已结算信号样本数">--</span><span class="idtag gate" title="进化环：信号留痕 → 次日结算 → 阈值建议（只建议，不改值）">进化</span></div>
         <div class="wb-nav-item" data-section="mind" data-page-node-id="jvtRfBY8F2FY0wVrHpWBaH">🧘 操盘心法<span class="idtag gate" title="约束源：mood_engine 情绪阶段 → 闸门仓位/板数/只数上限">约束</span></div>
         <div class="wb-nav-item" data-section="watchlist" data-page-node-id="d5jx0DOtmbFTEDtXxG4Py8">⭐ 自选股池·DK点<span class="idtag src" title="供票源：ADR-0041 人工先验并入操作池（signal 72）">供票</span></div>
@@ -2323,30 +2323,6 @@
         </div>
         <!-- 🆕 2026-10-19：复盘闸门健康度红条（闸门链断裂的可见化入口） -->
         <div id="gate-health-bar" style="display:none;margin-bottom:10px;border-radius:10px;padding:10px 14px;font-size:12.5px;line-height:1.55"></div>
-        <!-- 🆕 2026-10-19：复盘建议台账（建议的落地入口，解决「积攒很久不知从哪优化」） -->
-        <div class="panel" id="sug-panel" style="margin-bottom:10px">
-          <div class="panel-hd">
-            <h3>🗂️ 复盘建议台账<span class="badge" id="sug-badge" style="margin-left:8px">--</span></h3>
-            <span class="refresh-note" id="sug-status">加载中…</span>
-          </div>
-          <div style="padding:8px 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #eaeef2">
-            <select id="sug-filter-level" style="padding:5px 8px;border:1px solid #d0d7de;border-radius:7px;font-size:12px">
-              <option value="">全部级别</option>
-              <option value="P0">P0 仅紧急</option>
-              <option value="P1">P1 重要</option>
-              <option value="P2">P2 观察</option>
-            </select>
-            <select id="sug-filter-status" style="padding:5px 8px;border:1px solid #d0d7de;border-radius:7px;font-size:12px">
-              <option value="">全部状态</option>
-              <option value="pending">待评估</option>
-              <option value="accepted">已采纳</option>
-              <option value="implemented">已实施</option>
-              <option value="dismissed">已否决</option>
-            </select>
-            <span class="hint" style="margin:0">×N = 该问题连续复现次数；点右侧按钮流转状态。台账只记录状态，绝不改策略代码。</span>
-          </div>
-          <div id="sug-body"><div class="empty-tip">加载中…</div></div>
-        </div>
         <!-- ⓿ 次日交易约束表（复盘闸门 · ADR-0040）：复盘结论 → 次日实际操作的唯一落点 -->
         <div class="panel" data-page-node-id="rmP0">
           <div class="panel-hd" data-page-node-id="rmP0H"><h3 data-page-node-id="rmP0T">🔒 次日交易约束表 · 复盘闸门</h3><span class="refresh-note" id="rm-gate-status" data-page-node-id="rmP0S">加载中…</span></div>
@@ -6167,110 +6143,6 @@ function loadGateHealth() {
   }).catch(() => { bar.style.display = 'none'; });
 }
 
-const SUG_STATUS_FLOW = {
-  pending:     [['accepted', '采纳'], ['implemented', '已实施'], ['dismissed', '否决']],
-  accepted:    [['implemented', '已实施'], ['pending', '退回待评估'], ['dismissed', '否决']],
-  implemented: [['pending', '重新打开']],
-  dismissed:   [['pending', '重新打开']],
-};
-const SUG_STYLE = {
-  pending:     { bg: '#fcebeb', fg: '#791f1f', bd: '#e24b4a' },
-  accepted:    { bg: '#e6f1fb', fg: '#0c447c', bd: '#378add' },
-  implemented: { bg: '#eaf3de', fg: '#27500a', bd: '#97c459' },
-  dismissed:   { bg: '#f1efe8', fg: '#5f5e5a', bd: '#b4b2a9' },
-};
-const SUG_LV_STYLE = { P0: '#cf222e', P1: '#bc4c00', P2: '#6e7781' };
-
-let _sugItems = [];
-
-function loadSuggestions() {
-  const body = $('sug-body');
-  const lv = $('sug-filter-level').value;
-  const st = $('sug-filter-status').value;
-  const qs = new URLSearchParams();
-  if (lv) qs.set('level', lv);
-  if (st) qs.set('status', st);
-  fetch('/api/suggestions?' + qs.toString()).then(r => r.json()).then(d => {
-    if (!d.ok) {
-      body.innerHTML = `<div class="empty-tip">建议台账加载失败：${esc(d.error || '未知错误')}</div>`;
-      return;
-    }
-    const items = d.items || [];
-    const s = d.stats || {};
-    // 侧栏徽标：显示待办数（未处理 = pending + accepted，未实施仍算待办）
-    const todo = (s.pending || 0) + (s.accepted || 0);
-    const badge = $('sug-badge');
-    badge.textContent = todo ? `${todo} 待办` : '已清空';
-    badge.className = 'badge' + (todo ? ' high' : ' zero');
-    $('sug-status').textContent =
-      `共 ${s.total || 0} 条 · P0 ${s.P0 || 0} / P1 ${s.P1 || 0} / P2 ${s.P2 || 0}` +
-      ` · 已实施 ${s.implemented || 0} · 已否决 ${s.dismissed || 0}`;
-    _sugItems = items;
-    if (!items.length) {
-      body.innerHTML = `<div class="empty-tip">没有符合条件的建议${s.total ? '（换个筛选条件试试）' : ''}</div>`;
-      return;
-    }
-    body.innerHTML = items.map(it => {
-      const stl = SUG_STYLE[it.status] || SUG_STYLE.pending;
-      const lvc = SUG_LV_STYLE[it.level] || '#6e7781';
-      const occ = it.occurrences > 1
-        ? `<span title="连续 ${it.occurrences} 份复盘报告提到此问题" style="background:#fff3cd;color:#7a5b00;border-radius:9px;padding:1px 7px;font-size:10.5px;font-weight:700;margin-right:6px">×${it.occurrences}</span>`
-        : '';
-      const flow = (SUG_STATUS_FLOW[it.status] || []).map(([sv, lb]) =>
-        `<button class="sug-act" data-id="${esc(it.id)}" data-to="${sv}"
-          style="font-size:11px;padding:2px 8px;margin-left:4px;border:1px solid #d0d7de;background:#fff;border-radius:6px;cursor:pointer;color:${stl.fg}">${lb}</button>`).join('');
-      const dates = it.first_date === it.last_date
-        ? esc(it.first_date) : `${esc(it.first_date)} ~ ${esc(it.last_date)}`;
-      return `<div style="border:1px solid #eaeef2;border-left:3px solid ${lvc};border-radius:9px;padding:9px 11px;margin-bottom:8px;background:#fff">
-        <div style="display:flex;align-items:flex-start;gap:7px;flex-wrap:wrap">
-          <span style="font-size:10.5px;font-weight:700;color:${lvc};border:1px solid currentColor;border-radius:5px;padding:0 5px;flex-shrink:0">${esc(it.level)}</span>
-          ${occ}
-          <b style="font-size:13px;flex:1;min-width:200px;line-height:1.45">${esc(it.title)}</b>
-          <span style="font-size:10.5px;background:${stl.bg};color:${stl.fg};border:1px solid ${stl.bd};border-radius:9px;padding:1px 8px;white-space:nowrap">${esc(it.status_label)}</span>
-        </div>
-        <div style="font-size:12px;color:#57606a;line-height:1.55;margin-top:5px">${esc(it.detail)}</div>
-        <div style="display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap">
-          <span class="hint" style="margin:0">📅 ${dates} · 来源 ${esc(it.source || '')}</span>
-          <span style="margin-left:auto">${flow}</span>
-        </div>
-        ${it.note ? `<div style="font-size:11.5px;color:#0969da;margin-top:5px;background:#f0f6fc;border-radius:6px;padding:4px 8px">📝 ${esc(it.note)}</div>` : ''}
-      </div>`;
-    }).join('');
-    body.querySelectorAll('.sug-act').forEach(b => {
-      b.addEventListener('click', () => {
-        const id = b.dataset.id, to = b.dataset.to;
-        b.disabled = true;
-        fetch('/api/suggestions', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: id, status: to }),
-        }).then(r => r.json()).then(r => {
-          if (r.ok) { loadSuggestions(); }
-          else { b.disabled = false; alert('状态更新失败：' + (r.error || '未知错误')); }
-        }).catch(() => { b.disabled = false; alert('网络错误，状态未更新'); });
-      });
-    });
-  }).catch(() => {
-    body.innerHTML = `<div class="empty-tip">建议台账服务连接失败</div>`;
-  });
-}
-
-// 筛选器联动
-(function () {
-  const bind = () => {
-    ['sug-filter-level', 'sug-filter-status'].forEach(id => {
-      const el = $(id);
-      if (el && !el.__bound) {
-        el.__bound = true;
-        el.addEventListener('change', loadSuggestions);
-      }
-    });
-  };
-  bind();
-  // switchSection 载入 review 区时兜底绑定
-  const _orig = switchSection;
-  if (typeof _orig === 'function') window.switchSection = _orig;
-})();
-
 function loadReviewMode() {
   fetch('/api/review_deep').then(r => r.json()).then(d => {
     if (d.error) {
@@ -7524,7 +7396,7 @@ function switchSection(name) {
   else if (name === 'sprite') { _spUnread = 0; spBadge(); loadSprite(true); }
   else if (name === 'zt') { pollDashboard(); loadFirstboardSetup(); }
   else if (name === 'gjd') loadGJD(false);
-  else if (name === 'review') { loadReviewMode(); loadDailyReview(); loadGateHealth(); loadSuggestions(); loadReviewCore(); loadLedger(); loadEvo(); }
+  else if (name === 'review') { loadReviewMode(); loadDailyReview(); loadGateHealth(); loadReviewCore(); loadLedger(); loadEvo(); }
   else if (name === 'evo') loadEvo();
   else if (name === 'mind') loadMind();
   else if (name === 'watchlist') loadWatchlist();
@@ -8224,30 +8096,8 @@ loadAdvisor();
 loadDragon();
 loadDailyReview();
 loadLinkage();                    // M4 联动观察（启动即拉一次，便于点击时数据已就绪）
-// 2026-10-19：闸门健康度 + 建议待办数 —— 启动即拉一次，让侧栏 badge 无需点开复盘区也能看到积压
-(function () {
-  loadGateHealth();
-  fetch('/api/suggestions').then(r => r.json()).then(d => {
-    if (!d || !d.ok) return;
-    const s = d.stats || {};
-    const todo = (s.pending || 0) + (s.accepted || 0);
-    const b = $('review-sug-badge');
-    if (!b) return;
-    b.textContent = todo ? String(todo) : '0';
-    b.className = 'badge' + (todo ? ' high' : ' zero');
-    b.title = todo ? `${todo} 条复盘建议未处理（P0 ${s.P0 || 0}）` : '复盘建议已全部处理';
-    setInterval(() => {
-      fetch('/api/suggestions').then(x => x.json()).then(dd => {
-        if (!dd || !dd.ok) return;
-        const ss = dd.stats || {};
-        const t = (ss.pending || 0) + (ss.accepted || 0);
-        b.textContent = t ? String(t) : '0';
-        b.className = 'badge' + (t ? ' high' : ' zero');
-        b.title = t ? `${t} 条复盘建议未处理（P0 ${ss.P0 || 0}）` : '复盘建议已全部处理';
-      }).catch(() => {});
-    }, 60000);
-  }).catch(() => {});
-})();
+// 2026-10-19：闸门健康度启动即拉一次，异常无需点开复盘区也能看到
+loadGateHealth();
 // 2026-10-19：启动即拉今日报告状态（让侧栏 badge 一开页面就反映真实产出/派单）
 loadTodayStatus();
 updateWatchlistCount();          // 置顶「我的自选」数量

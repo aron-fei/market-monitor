@@ -2489,6 +2489,27 @@ def api_lhb_track():
         return jsonify({"ok": False, "message": "游资追踪读取失败: %s" % e})
 
 
+@app.route("/api/auction_live")
+def api_auction_live():
+    """竞价晋级台（2026-12-14）：昨收封单 TOP10 在 9:15-9:35 的实时晋级研判。
+
+    数据由 auction_watch.py --watch 每 15 秒原子写 data/auction_live.json，
+    这里只读不写 —— 复盘看的是「昨天谁封得最死」，这里看的是「今天谁真的晋级」，
+    两头接上才算闭环。页面 10 秒轮询一次。
+    """
+    p = config.BASE_DIR / "data" / "auction_live.json"
+    if not p.exists():
+        return jsonify({"ok": False, "message": "竞价台尚未启动（9:14 自动开抓，9:35 收工）"})
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        d["ok"] = True
+        d["stale"] = d.get("date") != datetime.now().strftime("%Y-%m-%d")
+        return jsonify(d)
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "message": "竞价台读取失败: %s" % e})
+
+
 @app.route("/api/mind")
 def api_mind():
     """操盘心法：情绪周期阶段 + 7阶段进度 + 操作要点 + 拒绝追高 + 防守三维

@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""集合竞价盯盘：9:15-9:25 每分钟抓一次快照，9:25 定稿给结论。
+"""竞价晋级台：9:15-9:35 盯封单 TOP10，实时给「谁更强、能不能晋级」。
 
-为什么单独做这个：一字板第二天能不能续，全看竞价那十分钟 —— 价格在不在
-涨停价、竞价量有多大（量越大说明想跑的人越多），这两个数用日线是看不到的。
+为什么不是一个报告：报告是收盘后写的，滞后一整天。打板的决策点就在开盘那
+十分钟 —— 竞价顶不顶一字、量有多大、开盘后有没有回封。所以这里每 15 秒把
+结果写进 data/auction_live.json（固定名、原子写），工作台面板直接轮询它。
+
+晋级分（0-100）只由可观测的东西算，不做玄学：
+    顶一字 40 / 高开未板 20 / 低开 3
+    竞价量比 <15% 加 25、<25% 加 20、<50% 加 10、否则 0
+    连板 1 加 6、2 加 12、3 板及以上加 18
+    封单占流通 >=8% 加 17、>=4% 加 12、>=2% 加 7、否则 2
 
 用法：
-    python3 auction_watch.py            # 抓一次当前快照（盘后也能跑，就是收盘状态）
-    python3 auction_watch.py --watch    # 挂到 9:15 自动开抓，9:25:30 出结论
+    python3 auction_watch.py            # 抓一次当前状态（盘后就是收盘状态）
+    python3 auction_watch.py --watch    # 9:15 起自动开抓，9:35 退出
 """
 from __future__ import annotations
 
@@ -16,16 +23,19 @@ import os
 import sys
 import time
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import config
 
-WATCH_FILE = config.BASE_DIR / "data" / "auction_watch.json"   # auction_pick.py 每日覆盖
+WATCH_FILE = config.BASE_DIR / "data" / "auction_watch.json"      # auction_pick.py 每日覆盖
 WATCH_FALLBACK = config.BASE_DIR / "config" / "auction_watch.example.json"
-OUT_DIR = config.BASE_DIR / "data"
+LIVE_FILE = config.BASE_DIR / "data" / "auction_live.json"        # 工作台读这个
 REPORT_DIR = config.BASE_DIR / "reports"
 
 UA = {"User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"}
+WATCH_START = (9, 15)
+WATCH_END = (9, 35)
+TICK = 15  # 秒
 
 
 def secid(code: str) -> str:
@@ -39,43 +49,89 @@ def quote(code: str) -> dict:
         "https://push2.eastmoney.com/api/qt/stock/get?secid=%s"
         "&fields=f43,f47,f48,f51,f60,f170,f58" % secid(code)
     )
-    req = urllib.request.Request(url, headers=UA)
-    raw = json.load(urllib.request.urlopen(req, timeout=10))["data"]
+    raw = json.load(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=8))["data"]
     if not raw:
         raise RuntimeError("无行情：%s" % code)
-    scale = 100.0
     return {
-        "code": str(raw.get("f57") or code),
         "name": raw.get("f58") or "",
-        "price": (raw.get("f43") or 0) / scale,
-        "limit": (raw.get("f51") or 0) / scale,
-        "prev": (raw.get("f60") or 0) / scale,
+        "price": (raw.get("f43") or 0) / 100.0,
+        "limit": (raw.get("f51") or 0) / 100.0,
+        "prev": (raw.get("f60") or 0) / 100.0,
         "pct": (raw.get("f170") or 0) / 100.0,
-        "vol": raw.get("f47") or 0,          # 手
-        "amt": raw.get("f48") or 0,          # 元
+        "vol": raw.get("f47") or 0,
+        "amt": raw.get("f48") or 0,
     }
 
 
-def judge(q: dict, prev_amt: float) -> dict:
-    """把行情翻译成人话。量比 = 竞价成交额 / 昨日全天成交额。"""
-    at_limit = abs(q["price"] - q["limit"]) < 0.005
-    ratio = (q["amt"] / prev_amt) if prev_amt else 0
+def phase_now(now: datetime | None = None) -> str:
+    now = now or datetime.now()
+    hm = (now.hour, now.minute)
+    if WATCH_START <= hm < (9, 25):
+        return "auction"
+    if (9, 25) <= hm < (9, 30):
+        return "pre_open"
+    if (9, 30) <= hm <= WATCH_END:
+        return "open"
+    return "idle"
+
+
+def grade(q: dict, w: dict, phase: str) -> dict:
+    """把一只票的实时行情翻成 晋级分 + 一句结论。"""
+    at_limit = abs(q["price"] - q["limit"]) < 0.005 and q["limit"] > 0
+    prev_amt = float(w.get("prev_amt") or 0)
+    ratio = (q["amt"] / prev_amt) if prev_amt else 0.0
+    boards = int(w.get("boards") or 0)
+    seal = float(w.get("seal_pct") or 0)
+
+    score = 0.0
     if at_limit:
-        if ratio >= 0.5:
-            state, note = "一字(量很大)", "分歧盘：昨天想跑的人今天在竞价走，开盘容易炸"
-        elif ratio >= 0.25:
-            state, note = "一字(量偏大)", "有换手，看开盘后封单回补速度"
-        else:
-            state, note = "一字(锁得死)", "量很小，承接没问题"
+        score += 40
     elif q["pct"] >= 5:
-        state, note = "高开未板", "没顶一字，9:30 看能不能快速拉板"
+        score += 20
     elif q["pct"] > 0:
-        state, note = "微高开", "分歧明显，弱转强要靠盘中资金"
-    elif q["pct"] == 0:
-        state, note = "平开", "承接偏弱，谨慎"
+        score += 10
     else:
-        state, note = "低开", "昨天封单被砸，先看能不能回封"
-    return {"state": state, "ratio": round(ratio, 3), "note": note, "at_limit": at_limit}
+        score += 3
+
+    if ratio < 0.15:
+        score += 25
+    elif ratio < 0.25:
+        score += 20
+    elif ratio < 0.5:
+        score += 10
+
+    score += 18 if boards >= 3 else (12 if boards == 2 else 6)
+    score += 17 if seal >= 8 else (12 if seal >= 4 else (7 if seal >= 2 else 2))
+    score = round(min(score, 100))
+
+    if at_limit and ratio < 0.25:
+        verdict, why = "强晋级", "一字锁死 + 竞价量小"
+    elif at_limit and ratio < 0.5:
+        verdict, why = "可晋级", "一字但竞价有量，看开盘回补"
+    elif at_limit:
+        verdict, why = "有分歧", "一字却放出大量，随时可能炸"
+    elif q["pct"] >= 5:
+        verdict, why = "待验证", "高开没顶一字，靠 9:30 后资金拉板"
+    elif q["pct"] > 0:
+        verdict, why = "走弱", "竞价接不住，弱转强难度大"
+    else:
+        verdict, why = "放弃", "低开，封单被砸"
+
+    if phase == "idle":
+        # 盘后跑出来的"一字"是收盘状态，拿全天成交额当竞价量比会失真，直接不给分
+        return {"at_limit": at_limit, "ratio": 0.0, "score": None,
+                "verdict": "待竞价", "why": "9:15 竞价时给晋级结论", "level": "idle"}
+
+    if phase == "open":
+        if at_limit:
+            verdict, why = "已晋级", "开盘封住涨停"
+        else:
+            verdict, why = "未晋级", "开盘未封板（%+.2f%%）" % q["pct"]
+
+    # 颜色跟结论走，不跟分数走 —— 否则会出现"85 分红色但写可晋级"这种自相矛盾
+    level = {"强晋级": "strong", "已晋级": "strong", "可晋级": "mid", "待验证": "mid",
+             "有分歧": "mid", "走弱": "weak", "放弃": "weak", "未晋级": "weak"}.get(verdict, "weak")
+    return {"at_limit": at_limit, "ratio": round(ratio, 3), "score": score, "verdict": verdict, "why": why, "level": level}
 
 
 def load_watch() -> list:
@@ -86,108 +142,108 @@ def load_watch() -> list:
     raise RuntimeError("盯盘清单不存在：%s" % WATCH_FILE)
 
 
-def snapshot(watch: list) -> list:
-    now = datetime.now()
-    in_auction = (9, 15) <= (now.hour, now.minute) <= (9, 25)
+def snapshot(watch: list, phase: str) -> list:
+    ts = datetime.now().strftime("%H:%M:%S")
     rows = []
     for w in watch:
+        base = {
+            "code": str(w["code"]),
+            "name": w.get("name") or "",
+            "boards": int(w.get("boards") or 0),
+            "seat_fund_yi": round(float(w.get("seat_fund") or 0) / 1e8, 2),
+            "seal_pct": float(w.get("seal_pct") or 0),
+            "prev_amt_yi": round(float(w.get("prev_amt") or 0) / 1e8, 2),
+            "ts": ts,
+        }
         try:
             q = quote(w["code"])
         except Exception as e:  # noqa: BLE001
-            rows.append({**w, "err": str(e), "ts": now.strftime("%H:%M:%S")})
+            rows.append({**base, "err": str(e)})
             continue
-        j = judge(q, w.get("prev_amt", 0))
-        if not in_auction:
-            # 盘后跑出来的"一字"是收盘状态，注释里的分歧判断只对竞价有效，不能混着用
-            j = {"state": "盘后快照", "ratio": 0.0, "note": "竞价结论以 9:15-9:25 实时快照为准", "at_limit": j["at_limit"]}
         rows.append(
             {
-                "code": w["code"],
-                "name": w["name"],
-                "boards": w.get("boards"),
-                "ts": now.strftime("%H:%M:%S"),
-                "in_auction": in_auction,
-                "price": q["price"],
-                "limit": q["limit"],
+                **base,
+                "price": round(q["price"], 2),
+                "limit": round(q["limit"], 2),
                 "pct": round(q["pct"], 2),
-                "amt": q["amt"],
                 "amt_yi": round(q["amt"] / 1e8, 3),
-                "prev_amt_yi": round(w.get("prev_amt", 0) / 1e8, 2),
-                "seat_fund_yi": round(w.get("seat_fund", 0) / 1e8, 2),
-                **j,
+                **grade(q, w, phase),
             }
         )
     return rows
 
 
-def render(rows: list, title: str) -> str:
-    lines = [title, ""]
+def summarize(rows: list, phase: str) -> str:
+    ok = [r for r in rows if not r.get("err")]
+    if not ok:
+        return "全部抓取失败，检查网络或代理"
+    atl = sum(1 for r in ok if r.get("at_limit"))
+    top = max(ok, key=lambda r: r.get("score") or 0)
+    if phase == "open":
+        return "开盘 %d/%d 已封板；最强 %s（%s，%s板，封单占流通 %.1f%%）" % (
+            atl, len(ok), top["name"], top["verdict"], top["boards"], top["seal_pct"])
+    if phase == "idle":
+        hard = max(ok, key=lambda r: r.get("seal_pct") or 0)
+        return "非交易时段：展示昨日封单 TOP%d；封单占流通最硬的是 %s（%.1f%%）" % (len(ok), hard["name"], hard["seal_pct"])
+    return "竞价 %d/%d 顶一字；最强 %s（%s，量比 %.0f%%，%s板，封单占流通 %.1f%%）" % (
+        atl, len(ok), top["name"], top["verdict"], top["ratio"] * 100, top["boards"], top["seal_pct"])
+
+
+def write_live(rows: list, phase: str) -> None:
+    payload = {
+        "asof": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "phase": phase,
+        "summary": summarize(rows, phase),
+        "n": len(rows),
+        "rows": rows,
+    }
+    LIVE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = LIVE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, LIVE_FILE)  # 原子替换，页面不会读到半个文件
+
+
+def to_md(rows: list, phase: str, title: str) -> str:
+    out = [title, "", summarize(rows, phase), "",
+           "| 票 | 板 | 封单/流通 | 竞价 | 量比 | 晋级分 | 结论 |",
+           "|---|---|---|---|---|---|---|"]
     for r in rows:
         if r.get("err"):
-            lines.append("- **%s（%s）** 抓取失败：%s" % (r["name"], r["code"], r["err"]))
+            out.append("| %s %s | - | - | 抓取失败 | - | - | %s |" % (r["name"], r["code"], r["err"]))
             continue
-        if r.get("in_auction"):
-            amount = "竞价额 %.3f 亿" % r["amt_yi"]
-            ratio_txt = "量比 %.0f%%" % (r["ratio"] * 100)
-        else:
-            # 盘后/盘前快照，成交额是全天量，拿它算竞价量比没意义
-            amount = "成交额 %.3f 亿" % r["amt_yi"]
-            ratio_txt = "量比 —（非竞价时段）"
-        lines.append(
-            "- **%s（%s）%s板** %s 现价 %.2f（%+.2f%%，涨停 %.2f）｜%s / 昨封单 %.2f 亿 / 昨成交 %.2f 亿"
-            " → **%s**，%s —— %s"
-            % (
-                r["name"],
-                r["code"],
-                r["boards"],
-                r["ts"],
-                r["price"],
-                r["pct"],
-                r["limit"],
-                amount,
-                r["seat_fund_yi"],
-                r["prev_amt_yi"],
-                r["state"],
-                ratio_txt,
-                r["note"],
-            )
-        )
-    return "\n".join(lines)
-
-
-def dump(rows: list, tag: str) -> str:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    p = OUT_DIR / ("auction_watch_%s.json" % tag)
-    with open(p, "w", encoding="utf-8") as f:
-        json.dump({"asof": datetime.now().isoformat(timespec="seconds"), "rows": rows}, f, ensure_ascii=False, indent=1)
-    return str(p)
+        out.append(
+            "| %s %s | %s | %.2f亿 / %.1f%% | %.2f（%+.2f%%） | %.0f%% | %.0f | %s（%s） |"
+            % (r["name"], r["code"], r["boards"], r["seat_fund_yi"], r["seal_pct"],
+               r["price"], r["pct"], r["ratio"] * 100, r["score"] if r["score"] is not None else -1,
+               r["verdict"], r["why"]))
+    return "\n".join(out)
 
 
 def watch_mode() -> int:
     now = datetime.now()
-    start = now.replace(hour=9, minute=15, second=0, microsecond=0)
-    end = now.replace(hour=9, minute=25, second=30, microsecond=0)
+    start = now.replace(hour=WATCH_START[0], minute=WATCH_START[1], second=0, microsecond=0)
+    end = now.replace(hour=WATCH_END[0], minute=WATCH_END[1], second=30, microsecond=0)
     if now < start:
-        print("等待 9:15 开盘竞价…", flush=True)
+        print("等待 %02d:%02d 开抓…" % WATCH_START, flush=True)
         time.sleep((start - now).total_seconds())
     watch = load_watch()
-    seq = []
+    last_phase = None
     while datetime.now() <= end:
-        rows = snapshot(watch)
-        seq.append({"ts": datetime.now().strftime("%H:%M:%S"), "rows": rows})
-        print(render(rows, "【竞价 %s】" % seq[-1]["ts"]), flush=True)
-        if datetime.now() >= end:
-            break
-        time.sleep(30)
-    tag = datetime.now().strftime("%Y-%m-%d")
-    dump({"seq": seq}, tag)
-    final = seq[-1]["rows"] if seq else []
-    txt = render(final, "# 集合竞价结果 %s 9:25" % tag)
+        phase = phase_now()
+        rows = snapshot(watch, phase)
+        write_live(rows, phase)
+        if phase != last_phase:
+            print("[%s] 阶段 → %s" % (datetime.now().strftime("%H:%M:%S"), phase), flush=True)
+            last_phase = phase
+        time.sleep(TICK)
+    # 收尾：再写一次最终状态，并留一份 md 存档（页面才是主入口，md 只是留痕）
+    rows = snapshot(load_watch(), "open")
+    write_live(rows, phase_now())
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    rp = REPORT_DIR / ("auction_%s.md" % tag)
-    rp.write_text(txt, encoding="utf-8")
-    print("\n" + txt, flush=True)
-    print("\n落盘：%s" % rp, flush=True)
+    rp = REPORT_DIR / ("auction_%s.md" % datetime.now().strftime("%Y-%m-%d"))
+    rp.write_text(to_md(rows, phase_now(), "# 竞价结果 %s" % datetime.now().strftime("%Y-%m-%d")), encoding="utf-8")
+    print("\n" + rp.read_text(encoding="utf-8"), flush=True)
     return 0
 
 
@@ -195,9 +251,10 @@ def main(argv=None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
     if "--watch" in argv:
         return watch_mode()
-    rows = snapshot(load_watch())
-    print(render(rows, "# 竞价快照 %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-    dump(rows, datetime.now().strftime("%Y-%m-%d"))
+    phase = phase_now()
+    rows = snapshot(load_watch(), phase)
+    write_live(rows, phase)
+    print(to_md(rows, phase, "# 竞价快照 %s（%s）" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), phase)))
     return 0
 
 

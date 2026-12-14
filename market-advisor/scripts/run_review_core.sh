@@ -13,7 +13,7 @@
 #   龙虎榜 17:35 才披露，所以 C 池（事件池）在 15:12 这一轮基本为空，
 #   17:35 的 review1735 会再跑一次 plan，把 C 池补齐（同日文件覆盖，不会重复）。
 set -u
-ROOT="/Users/felix/Workbat/market-monitor-company"
+ROOT="/Users/felix/Workbat/market-monitor"
 PY="$(sed -n 's/^MARKET_PY=//p' "$ROOT/config/local.env" 2>/dev/null | head -1)"
 [ -z "${PY:-}" ] && PY="/opt/homebrew/anaconda3/bin/python3"
 LOG="$ROOT/reports/logs/review_core.log"

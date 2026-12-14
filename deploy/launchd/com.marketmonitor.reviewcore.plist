@@ -6,9 +6,9 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/zsh</string>
-    <string>/Users/felix/Workbat/market-monitor-company/market-advisor/scripts/run_review_core.sh</string>
+    <string>/Users/felix/Workbat/market-monitor/market-advisor/scripts/run_review_core.sh</string>
   </array>
-  <key>WorkingDirectory</key><string>/Users/felix/Workbat/market-monitor-company</string>
+  <key>WorkingDirectory</key><string>/Users/felix/Workbat/market-monitor</string>
   <key>StartCalendarInterval</key>
   <array>
     <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>15</integer><key>Minute</key><integer>12</integer></dict>

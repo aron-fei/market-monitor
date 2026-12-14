@@ -279,6 +279,41 @@ def stock_track(code: str, name: str, date: str, cal: list, days: int = 20) -> d
     return {"code": code, "name": name, "days": len(ds), "seats": out}
 
 
+def auto_stocks(date_fmt: str, n: int = 5) -> list:
+    """自动挑今天值得看游资的票：高度 + 换手，两条腿各取几只。
+
+    只按"当日席位净买总额"挑会漏掉最典型的高换手妖股 —— 东方海洋今天净买
+    −2.16 亿（卖大于买）照样涨停，按净买根本选不进来。打板看的是承接结构，
+    所以改成：先取连板高度最高的 3 只，再取成交额 10 亿以上、换手率最高的 2 只。
+    """
+    import akshare as ak
+    import pandas as pd
+
+    try:
+        zt = _retry(ak.stock_zt_pool_em, date=date_fmt.replace("-", ""))
+    except Exception as e:  # noqa: BLE001
+        print("涨停池取数失败：%s" % e, flush=True)
+        return []
+    if zt is None or len(zt) == 0:
+        return []
+
+    zt = zt.copy()
+    for c in ("连板数", "换手率", "成交额"):
+        if c in zt.columns:
+            zt[c] = pd.to_numeric(zt[c], errors="coerce").fillna(0)
+
+    picks = []
+    # 腿一：连板高度（最高板 + 次高，真妖股都在这里）
+    for _, r in zt.sort_values(["连板数", "换手率"], ascending=False).head(3).iterrows():
+        picks.append((str(r["代码"]), str(r["名称"])))
+    # 腿二：超高换手且成交额够大（换手 20%+ 说明筹码在换人，是接力还是出货全靠游资态度）
+    used = {c for c, _ in picks}
+    hot = zt[(zt["成交额"] >= 1e9) & (~zt["代码"].astype(str).isin(used))]
+    for _, r in hot.sort_values("换手率", ascending=False).head(max(0, n - len(picks))).iterrows():
+        picks.append((str(r["代码"]), str(r["名称"])))
+    return ["%s:%s" % (c, nm) for c, nm in picks[:n]]
+
+
 def run(date: str, stocks: list | None = None) -> dict:
     import akshare as ak
     import pandas as pd
@@ -498,20 +533,8 @@ def main(argv=None):
     date = argv[0] if argv else datetime.now().strftime("%Y%m%d")
     date_fmt = "%s-%s-%s" % (date[:4], date[4:6], date[6:8])
     if not stocks:
-        # 没指定就自动挑：今日席位净买总额最大的 5 只票（真金白银进去的才值得看地图）
-        try:
-            with open(os.path.join(OUT, "lhb_seats_%s.json" % date_fmt), encoding="utf-8") as f:
-                seats = json.load(f)["seats"]
-            agg = {}
-            for s in seats:
-                for b in s["buys"]:
-                    k = (b["code"], b["name"])
-                    agg[k] = agg.get(k, 0) + b["amt"]
-            top = sorted(agg.items(), key=lambda x: -x[1])[:5]
-            stocks = ["%s:%s" % (k[0], k[1]) for k, _ in top]
-            print("自动选票：%s" % "、".join("%s(%s)" % (k[1], k[0]) for k, _ in top), flush=True)
-        except Exception as e:  # noqa: BLE001
-            print("自动选票失败，只出席位部分：%s" % e, flush=True)
+        stocks = auto_stocks(date_fmt)
+        print("自动选票：%s" % ("、".join(stocks) or "无"), flush=True)
     payload = run(date, stocks)
     with open(os.path.join(OUT, "lhb_track_%s.md" % date_fmt), "w", encoding="utf-8") as f:
         f.write(render(payload))

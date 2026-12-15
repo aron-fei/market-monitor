@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -29,6 +30,19 @@ SCORE_PASS = 52          # 与指令台 SCORE_WATCH 同口径：过线才值得�
 EVENTS_KEEP = 300        # 当日事件最多留这么多条
 MAX_ATTEMPT = 5          # 同一票最多提示 5 次，反复磨的不再喊
 SEAL_PCT_MIN = 9.5       # 视为封板的涨幅门槛（与 intel_sentinel.SEAL_PCT 一致）
+
+# ---- 回封强弱口径（2026-12-15 定，市场通行说法 + 盘口常识） ----
+# 说法来源基本一致：回封封单要 ≥ 首封的 80% 才算「强回封」；只剩一半就是「弱回封」，
+# 弱回封哪怕已挂单也该撤，因为说明做多力量在衰减（蓝鲸/火焱谈股/今日灼见三处口径重合）。
+# 但只盯比例会误判：首封 20 亿的大票回封到 50% 仍有 10 亿，比首封 1 亿的小票回封 100% 还厚。
+# 所以真正判强弱要看三件事：① 封单剩多少比例 ② 多久回封 ③ 绝对厚度够不够。
+RESEAL_STRONG = 0.80     # ≥ 首封 80% → 强回封
+RESEAL_MID = 0.50        # 50%~80% → 中性（偏薄，不加减）
+                         # < 50%      → 弱回封
+RESEAL_FAST = 180        # 3 分钟内回封 = 秒回封（最强信号）
+RESEAL_OK = 600          # 10 分钟内回封 = 正常
+RESEAL_DEAD = 1800       # 超过 30 分钟才回封 = 基本是假回封
+SEAL_FLOW_MIN = 1.0      # 封单占流通市值 < 1% 视为薄封（多个来源用 1% 作开板临界）
 
 
 def _jd(p: Path, default):
@@ -75,7 +89,8 @@ def scan(md) -> tuple[dict, dict]:
 
 
 def review(code: str, rows: dict, sealed: dict, pv: dict, auc: dict,
-           kind: str, first_thick: float = 0.0) -> dict:
+           kind: str, first_thick: float = 0.0,
+           reopen_secs: float = 0.0, reopen_n: int = 0) -> dict:
     """确认台打分：以指令台五维分为基础，叠加复盘档位与事件语义。"""
     r = sealed.get(code) or rows.get(code) or {}
     p = pv.get(code) or {}
@@ -96,16 +111,38 @@ def review(code: str, rows: dict, sealed: dict, pv: dict, auc: dict,
         notes.append("复盘TOP10有分歧+3")
 
     th = _thick(r)
+    ratio = 1.0
     if kind == "reopen":
         score -= 20
         notes.append("正在炸板-20")
     elif kind == "reseal":
-        if th >= max(first_thick * 0.8, 1.0):
+        ratio = (th / first_thick) if first_thick > 0 else 1.0
+        if ratio >= RESEAL_STRONG:
             score += 5
-            notes.append("回封封单未缩水+5")
+            notes.append(f"强回封·封单保留{ratio:.0%}+5")
+        elif ratio >= RESEAL_MID:
+            notes.append(f"回封偏薄·封单仅剩{ratio:.0%}（不加不扣）")
         else:
-            score -= 6
-            notes.append("回封封单明显缩水-6")
+            score -= 8
+            notes.append(f"弱回封·封单仅剩{ratio:.0%}-8")
+        # 回封用时：比比例更有区分度。秒回封往往比一次封死还强，慢回封多是资金在磨。
+        if reopen_secs and reopen_secs <= RESEAL_FAST:
+            score += 4
+            notes.append(f"秒回封{int(reopen_secs)}秒+4")
+        elif reopen_secs and reopen_secs <= RESEAL_OK:
+            score += 1
+            notes.append(f"{int(reopen_secs / 60)}分钟回封+1")
+        elif reopen_secs > RESEAL_DEAD:
+            score -= 5
+            notes.append(f"{int(reopen_secs / 60)}分钟才回封-5")
+        # 绝对厚度兜底：小票回封 100% 也可能只有 0.5% 占流通，撑不住
+        if 0 < th < SEAL_FLOW_MIN:
+            score -= 4
+            notes.append(f"回封封单占流通仅{th}%-4")
+        # 反复开板逐次降级：第 2 次以后回封质量必然差一档
+        if reopen_n >= 2:
+            score -= 5
+            notes.append(f"第{reopen_n}次开板-5")
         if int(p.get("theme_zt") or 0) >= 3:
             score += 4
             notes.append("题材仍有3家以上涨停+4")
@@ -126,6 +163,7 @@ def review(code: str, rows: dict, sealed: dict, pv: dict, auc: dict,
     return {
         "score": score, "verdict": verdict, "why": why, "passed": passed,
         "adjust": "·".join(notes), "thick": th,
+        "ratio": round(ratio, 3), "reopen_secs": int(reopen_secs),
         "reason": str(p.get("reason") or ""),
     }
 
@@ -174,7 +212,14 @@ def step(md, force: bool = False) -> dict:
 
         rr = rows.get(code) or sealed.get(code) or {}
         first_thick = float(prev.get("first_thick") or 0)
-        rv = review(code, rows, sealed, pv, auc, kind, first_thick)
+        reopen_secs = 0.0
+        if kind == "reseal":
+            _ra = float(prev.get("reopen_at") or 0)
+            if _ra > 0:
+                reopen_secs = max(0.0, time.time() - _ra)
+        rv = review(code, rows, sealed, pv, auc, kind, first_thick,
+                    reopen_secs=reopen_secs,
+                    reopen_n=int(prev.get("reopen_n") or 0))
 
         attempts = int(prev.get("attempts") or 0)
         if rv["passed"] and attempts < MAX_ATTEMPT:
@@ -190,6 +235,7 @@ def step(md, force: bool = False) -> dict:
             "thick": rv["thick"],
             "attempts": attempts,
             "reopen_n": int(prev.get("reopen_n") or 0) + (1 if kind == "reopen" else 0),
+            "reopen_at": time.time() if kind == "reopen" else float(prev.get("reopen_at") or 0),
             "last_kind": kind,
             "last_score": rv["score"],
             "last_verdict": rv["verdict"],

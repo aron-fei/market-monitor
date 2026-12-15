@@ -8472,7 +8472,7 @@ function loadZtEvents() {
         <b style="color:${color}">${icon} ${esc(e.name)}</b>
         <span style="color:${color}">${ZT_KIND[e.kind] || esc(e.kind)}</span>
         <span style="color:#57606a">${e.score}分 ${esc(e.verdict)}${att}</span>
-        <span style="color:#8c959f;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(e.why)}">${esc(e.why)}</span>
+        <span style="color:#8c959f;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc((e.adjust ? e.adjust + ' ｜ ' : '') + (e.why || ''))}">${esc(e.why)}</span>
       </div>`;
     }).join('');
   }).catch(() => {});

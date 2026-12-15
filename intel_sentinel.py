@@ -348,6 +348,8 @@ class IntelSentinel:
         self._thread = None
         self._stop = threading.Event()
         self._last_fetch = 0.0
+        self._shadow_done = False   # 当日收盘影子账本是否已合账（防重复结算）
+        self._shadow_sell_done = False  # 当日是否已推送影子卖点
         self._load()
 
     # ---------------- 落盘 ----------------
@@ -1031,6 +1033,25 @@ class IntelSentinel:
                     zt_events.step(md)
                 except Exception as e:
                     print(f"[zt] 事件流异常: {type(e).__name__}: {e}")
+                # 影子账本（2026-12-15）：确认台弹过的单一律记账，按 50 万虚拟成交。
+                # 只在交易时段采，收盘 15:05 后做一次合账 + 结算前一日 + 出打分报告。
+                try:
+                    import shadow_book as _sb
+                    _now = datetime.now()
+                    _hm = _now.hour * 100 + _now.minute
+                    if 915 <= _hm <= 1505:
+                        _sb.collect()
+                        _sb.sync()
+                        # 次日 09:32 把影子持仓的卖点推到确认台（开盘跳空分档给动作）
+                        if 932 <= _hm <= 940 and not self._shadow_sell_done:
+                            self._shadow_sell_done = True
+                            _sb.plan_sell()
+                    elif _hm >= 1505 and not self._shadow_done:
+                        self._shadow_done = True
+                        _sb.daily()
+                        print("[shadow] 收盘合账完成")
+                except Exception as e:
+                    print(f"[shadow] 记账异常: {type(e).__name__}: {e}")
                 self.tick(md)
             except Exception as e:
                 print(f"[intel] 线程异常: {type(e).__name__}: {e}")
@@ -1210,6 +1231,13 @@ def build_confirm_items(code, name, price, theme="", why="", source="情报哨�
         }
         path = _append_or_create(item, session)
         print(f"[intel] 已生成待确认买入单 {name}({code}) -> {path}")
+        # 影子账本同步记一笔（不等 30s 轮询，防止 pending 被重置清空前没采到）
+        try:
+            import shadow_book
+            shadow_book.record(code, name, px, lots,
+                               note=str(item.get("note") or "")[:120], source="confirm")
+        except Exception:
+            pass
         return item, ""
     except Exception as e:
         return None, f"{type(e).__name__}: {e}"

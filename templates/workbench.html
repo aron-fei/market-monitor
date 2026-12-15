@@ -1756,6 +1756,18 @@
       <!-- ===== 进化看板（2026-12-12）：信号留痕 → 次日结算 → 阈值建议 =====
            只建议、不改值。风控类参数永远不进自动。样本 ≥60 且单调才谈"有限自动"。 -->
       <section class="wb-section" data-section="evo" hidden data-page-node-id="evoSec01">
+        <!-- 确认台账本（2026-12-15）：确认台弹过的每一单都按 50 万虚拟成交，T+1 开盘价结算。
+             这是"落盘"那一环 —— 不执行也能知道推票策略是正期望还是负期望，分档看哪段分数可信。 -->
+        <div class="panel" id="shadow-panel" data-page-node-id="shadowPanel01">
+          <div class="panel-hd" data-page-node-id="shadowHd01">
+            <h3 data-page-node-id="shadowTtl01">📒 确认台账本（影子记账）</h3>
+            <span class="refresh-note" id="shadow-updated" data-page-node-id="shadowUpd01">--</span>
+            <button class="btn" onclick="loadShadow()" data-page-node-id="shadowBtn01">刷新</button>
+          </div>
+          <div id="shadow-kpis" style="display:flex;gap:18px;flex-wrap:wrap;padding:12px 16px"></div>
+          <div id="shadow-bands" style="padding:0 16px 10px"></div>
+          <div id="shadow-rows" style="padding:0 16px 14px;max-height:340px;overflow:auto"></div>
+        </div>
         <div class="panel" id="evo-panel" data-page-node-id="evoPanel01">
           <div class="panel-hd" data-page-node-id="evoHd01">
             <h3 data-page-node-id="evoTtl01">🧬 进化看板</h3>
@@ -7584,6 +7596,87 @@ function renderEvo(d) {
   const bg = $('evo-badge');
   if (bg) bg.textContent = d.settled || 0;
 }
+/* 📒 确认台账本（2026-12-15）：确认台弹过的每一单按 50 万虚拟成交 → T+1 开盘结算 → 分档打分 */
+function loadShadow() {
+  const kpis = $('shadow-kpis'); if (!kpis) return;
+  fetch('/api/shadow?t=' + Date.now()).then(r => r.json()).then(d => {
+    if (!d || !d.ok) {
+      kpis.innerHTML = `<span style="color:#8c959f;font-size:12px">账本未就绪：${esc((d && d.error) || '')}</span>`;
+      return;
+    }
+    const s = d.stats || {};
+    const up = $('shadow-updated');
+    if (up) up.textContent = `截至 ${d.asof} · 结算口径 ${d.rule === 't1_open' ? 'T+1 开盘价' : (d.rule || '')}`;
+    const money = v => (v > 0 ? '+' : '') + Number(v || 0).toFixed(0);
+    kpis.innerHTML = [
+      ['本金', Number(s.cash_init || 0).toLocaleString()],
+      ['已结算', (s.closed || 0) + ' 笔'],
+      ['在场', (s.open || 0) + ' 笔'],
+      ['对照组', (s.control || 0) + ' 笔'],
+      ['胜率', s.win_rate == null ? '--' : (s.win_rate * 100).toFixed(0) + '%'],
+      ['累计', s.closed ? money(s.pnl) + ' 元' : '--'],
+      ['单笔期望', s.expectancy == null ? '--' : money(s.expectancy) + ' 元'],
+    ].map(([k, v]) => `<div><div style="font-size:11px;color:#8c959f">${k}</div>
+      <div style="font-size:17px;font-weight:700;color:${String(v).startsWith('+') ? '#1a7f37' : (String(v).startsWith('-') ? '#cf222e' : '#1f2328')}">${v}</div></div>`).join('');
+
+    const bands = $('shadow-bands');
+    if (bands) {
+      const sp = d.sell_plan || [];
+      let html = '';
+      if (sp.length) {
+        html += `<div style="margin:8px 0 10px;padding:9px 12px;background:#fff8e6;border:1px solid #f0d48a;border-radius:8px;font-size:12px">
+          <b style="color:#9a6700">📤 今日卖点提示（影子持仓 ${sp.length} 只，只提示不触发平仓）</b>
+          ${sp.map(i => `<div style="margin-top:5px;display:flex;gap:8px;align-items:baseline">
+            <b>${esc(i.name)}</b><span style="color:#8c959f">${esc(i.symbol)}</span>
+            <span style="background:#9a6700;color:#fff;padding:1px 6px;border-radius:3px;font-size:10px">${esc(i.action)}</span>
+            <span>开 ${i.price}（${i.pct > 0 ? '+' : ''}${i.pct}%）· 持 ${i.held_lots} 手 · 建议卖 ${i.recommend_sell_lots} 手</span>
+            <span style="color:#656d76">${esc(i.note)}</span></div>`).join('')}
+        </div>`;
+      }
+      if (!(d.bands || []).length) {
+        bands.innerHTML = html + `<div style="font-size:12px;color:#8c959f;padding:6px 0">还没有已结算样本 —— 今天弹的单明天开盘价结算，明天这里才有分档数据。</div>`;
+      } else {
+        bands.innerHTML = html + `<table style="width:100%;border-collapse:collapse;font-size:12px">
+          <tr style="color:#8c959f;text-align:left"><th style="padding:4px 6px">分数段</th><th>笔数</th><th>胜率</th><th>平均收益</th><th>累计盈亏</th><th>结论</th></tr>
+          ${d.bands.map(b => `<tr style="border-top:1px solid #eaeef2">
+            <td style="padding:5px 6px;font-weight:600">${esc(b.band)}</td><td>${b.n}</td>
+            <td>${(b.win_rate * 100).toFixed(0)}%</td>
+            <td style="color:${b.avg_pct >= 0 ? '#1a7f37' : '#cf222e'}">${b.avg_pct > 0 ? '+' : ''}${b.avg_pct}%</td>
+            <td style="color:${b.pnl >= 0 ? '#1a7f37' : '#cf222e'}">${money(b.pnl)}</td>
+            <td style="color:${b.pnl >= 0 ? '#1a7f37' : '#cf222e'};font-weight:600">${b.pnl >= 0 ? '正期望' : '负期望·该收紧'}</td></tr>`).join('')}
+        </table>`;
+      }
+    }
+
+    const box = $('shadow-rows');
+    if (box) {
+      const rows = d.recent || [];
+      if (!rows.length) {
+        box.innerHTML = `<div style="font-size:12px;color:#8c959f">今天还没有弹出记录。确认台出单后每 30 秒自动记账。</div>`;
+      } else {
+        box.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:12px">
+          <tr style="color:#8c959f;text-align:left"><th style="padding:4px 6px">开仓</th><th>票</th><th>分</th><th>判定</th><th>买入</th><th>手</th><th>卖出</th><th>收益</th><th>状态</th></tr>
+          ${rows.map(t => {
+            const st = t.status;
+            const badge = st === 'open' ? '<span style="color:#9a6700">在场</span>'
+              : st === 'closed' ? '<span style="color:#1a7f37">已结算</span>'
+              : st === 'control' ? '<span style="color:#8c959f">对照组·未买</span>'
+              : `<span style="color:#cf222e">${esc(t.why || '跳过')}</span>`;
+            const pct = t.pnl_pct;
+            return `<tr style="border-top:1px solid #eaeef2">
+              <td style="padding:5px 6px;color:#8c959f">${esc(t.open_date || '')}<br>${esc(t.open_ts || '')}</td>
+              <td style="font-weight:600">${esc(t.name || '')}<br><span style="font-weight:400;color:#8c959f">${esc(t.code || '')}</span></td>
+              <td>${t.score || '--'}</td><td>${esc(t.verdict || '')}</td>
+              <td>${t.px || '--'}</td><td>${t.lots || 0}</td>
+              <td>${t.exit_px || '--'}</td>
+              <td style="color:${pct > 0 ? '#1a7f37' : (pct < 0 ? '#cf222e' : '#8c959f')};font-weight:600">${pct == null || st !== 'closed' ? '--' : (pct > 0 ? '+' : '') + pct + '%'}</td>
+              <td>${badge}</td></tr>`;
+          }).join('')}
+        </table>`;
+      }
+    }
+  }).catch(() => {});
+}
 async function loadEvo() {
   const kp = $('evo-kpis');
   if (kp && !kp.children.length) kp.innerHTML = '<div class="empty-tip">加载中…</div>';
@@ -7637,7 +7730,7 @@ function switchSection(name) {
   else if (name === 'gjd') loadGJD(false);
   // loadReviewMode 以前定义了却从没被调用 —— 游资存续、竞价台、复盘引擎三块因此永远停在「加载中」
   else if (name === 'review') { loadGateHealth(); loadReviewBrief(); loadReviewMode(); }
-  else if (name === 'evo') loadEvo();
+  else if (name === 'evo') { loadShadow(); loadEvo(); }
   else if (name === 'mind') loadMind();
   else if (name === 'watchlist') loadWatchlist();
   else if (name === 'reports') loadReports();

@@ -2238,6 +2238,74 @@ def api_zt_events():
         return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}", "events": []})
 
 
+@app.route("/api/shadow")
+def api_shadow():
+    """影子账本（2026-12-15 支线）：确认台弹过的每一单都按 50 万虚拟成交，次日结算，给确认台打分。
+
+    回答两个问题：① 这套推票到底是正期望还是负期望；② 哪一段分数可信、哪一段是噪音。
+    """
+    try:
+        import shadow_book as sb
+        day = datetime.now().strftime("%Y-%m-%d")
+        book_p = config.BASE_DIR / "data" / "shadow_book.json"
+        book = {}
+        if book_p.exists():
+            try:
+                book = json.loads(book_p.read_text(encoding="utf-8")) or {}
+            except Exception:
+                book = {}
+        trades = book.get("trades") or []
+        closed = [t for t in trades if t.get("status") == "closed"]
+        opened = [t for t in trades if t.get("status") == "open"]
+        control = [t for t in trades if t.get("status") == "control"]
+        pnl = sum(float(t.get("pnl") or 0) for t in closed)
+        wins = len([t for t in closed if float(t.get("pnl") or 0) > 0])
+        stats = {
+            "cash_init": book.get("cash_init") or sb.CASH_INIT,
+            "closed": len(closed), "open": len(opened), "control": len(control),
+            "pnl": round(pnl, 2),
+            "win_rate": round(wins / len(closed), 4) if closed else None,
+            "avg_pct": round(sum(float(t.get("pnl_pct") or 0) for t in closed) / len(closed), 2) if closed else None,
+            "expectancy": round(pnl / len(closed), 2) if closed else None,
+        }
+        bands = []
+        for label, lo, hi in sb.BANDS:
+            grp = [t for t in closed if lo <= float(t.get("score") or 0) < hi]
+            if not grp:
+                continue
+            w = len([t for t in grp if float(t.get("pnl") or 0) > 0])
+            bands.append({
+                "band": label, "n": len(grp), "win_rate": round(w / len(grp), 4),
+                "avg_pct": round(sum(float(t.get("pnl_pct") or 0) for t in grp) / len(grp), 2),
+                "pnl": round(sum(float(t.get("pnl") or 0) for t in grp), 2),
+            })
+        pops_p = config.BASE_DIR / "data" / f"shadow_pops_{day}.json"
+        today = []
+        if pops_p.exists():
+            try:
+                today = (json.loads(pops_p.read_text(encoding="utf-8")) or {}).get("rows") or []
+            except Exception:
+                today = []
+        sell_p = config.BASE_DIR / "reports" / f"shadow_sell_plan_{day}.json"
+        sell_plan = []
+        if sell_p.exists():
+            try:
+                sell_plan = (json.loads(sell_p.read_text(encoding="utf-8")) or {}).get("items") or []
+            except Exception:
+                sell_plan = []
+        return jsonify({
+            "ok": True, "day": day, "asof": datetime.now().strftime("%H:%M:%S"),
+            "stats": stats, "bands": bands,
+            "today": today[-30:], "sell_plan": sell_plan,
+            "recent": [t for t in sorted(
+                trades, key=lambda x: (x.get("open_date") or "", x.get("open_ts") or ""))[-40:]][::-1],
+            "rule": sb.SELL_RULE,
+        })
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}", "stats": {},
+                        "bands": [], "today": [], "recent": []})
+
+
 @app.route("/api/pulse")
 def api_pulse():
     """盘中指令台（2026-12-12）：每只涨停票一条可执行结论。
@@ -2292,13 +2360,24 @@ def api_pulse():
         try:
             _pvf = config.BASE_DIR / "data" / f"pulse_verdicts_{datetime.now().strftime('%Y-%m-%d')}.json"
             _pvf.parent.mkdir(parents=True, exist_ok=True)
-            _pvf.write_text(json.dumps({
+            # 2026-12-15：改成当日累积合并，不做覆盖写。
+            # 原因：炸板/回落的票会从涨停池消失，覆盖写就把它的分数一起抹掉 ——
+            # 影子账本要按分数段校准确认台质量，样本缺一半就没法判断阈值该不该调。
+            try:
+                _old = json.loads(_pvf.read_text(encoding="utf-8")) or {}
+            except Exception:
+                _old = {}
+            if not isinstance(_old, dict):
+                _old = {}
+            _old.update({
                 str(i.get("code")): {
                     "name": i.get("name"), "verdict": i.get("verdict"),
                     "score": i.get("score"), "reason": i.get("reason"),
                     "theme_zt": i.get("theme_zt"),
+                    "seen_at": datetime.now().strftime("%H:%M:%S"),
                 } for i in (payload.get("items") or [])
-            }, ensure_ascii=False), encoding="utf-8")
+            })
+            _pvf.write_text(json.dumps(_old, ensure_ascii=False), encoding="utf-8")
         except Exception as e:
             print(f"[pulse] 结论缓存写入失败: {type(e).__name__}: {e}")
         payload["items_total"] = len(payload.get("items") or [])

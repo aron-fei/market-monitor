@@ -790,6 +790,15 @@ class IntelSentinel:
                                        "vr": float(_row.get("ratio") or 0)})
         except Exception as e:
             print(f"[intel] 竞价台并集失败: {type(e).__name__}: {e}")
+        # 指令台结论（app.api_pulse 每 30s 落盘）：封板通道出单前必须看它一眼，
+        # 否则会出现「确认台让买、指令台说放弃」这种自相矛盾。
+        pv_map = {}
+        try:
+            _pf = DATA_DIR / f"pulse_verdicts_{today}.json"
+            if _pf.exists():
+                pv_map = json.loads(_pf.read_text(encoding="utf-8")) or {}
+        except Exception as e:
+            print(f"[intel] 指令台结论读取失败: {type(e).__name__}: {e}")
         if not sealed:
             if stale:
                 # 不锁 _sealed_day：下一轮拿到回填后的数据再出单，别把空壳当结论
@@ -850,12 +859,21 @@ class IntelSentinel:
             _rv = ap_rows.get(x["code"]) or {}
             _rv_tag = (f"【复盘TOP10·{_rv.get('verdict')}{_rv.get('score')}】"
                        if _rv.get("level") in ("strong", "good", "mid") else "")
-            why = f"{_rv_tag}{tag}·涨停价排队·封单{x['thick']}%·换手{x['turnover']}%"
+            _pv = pv_map.get(str(x["code"])) or {}
+            _pvd = str(_pv.get("verdict") or "")
+            _no_buy = _pvd in ("放弃", "等回封", "高位不追")
+            if _pvd:
+                _pv_tag = (f"【指令台·{_pvd}{_pv.get('score')}·默认0手】" if _no_buy
+                           else f"【指令台·{_pvd}{_pv.get('score')}】")
+            else:
+                _pv_tag = ""
+            why = f"{_rv_tag}{_pv_tag}{tag}·涨停价排队·封单{x['thick']}%·换手{x['turnover']}%"
             if got:
                 why += f"·打不进则买替代：{'/'.join(got)}"
             items, err = build_confirm_items(
                 code=x["code"], name=x["name"], price=x["zt"], theme=theme,
-                why=why, source=tag, limit_up=True)
+                why=why, source=tag, limit_up=True,
+                lots=(0 if _no_buy else None))
             if err:
                 print(f"[intel] 排队单失败 {x['code']}: {err}")
             else:
@@ -1166,12 +1184,15 @@ def build_confirm_items(code, name, price, theme="", why="", source="情报哨�
         if px <= 0:
             return None, "价格无效"
         lot = 200 if str(code).startswith("688") else 100
+        # 2026-12-15：显式传 lots=0 要保留成 0 手（指令台判「放弃」的单只登记、默认不可买），
+        # 不能被 max(1, ...) 兜底成 1 手。lots=None 才按现金自动算。
+        zero_lots = lots is not None and int(lots or 0) <= 0
         if lots is None:
             if cash is None:
                 cash = _load_cash()
             budget = max(float(cash or 0) * CONFIRM_CASH_PCT, 0)
             lots = int(budget / (px * lot)) if px * lot > 0 else 0
-        lots = max(1, min(int(lots or 0), CONFIRM_MAX_LOTS))
+        lots = 0 if zero_lots else max(1, min(int(lots or 0), CONFIRM_MAX_LOTS))
         shares = lots * lot
         item = {
             "name": name, "symbol": code, "session": session,

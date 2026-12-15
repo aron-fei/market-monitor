@@ -2246,7 +2246,8 @@ def api_pulse():
         payload = pulse.build(snap, groups_theme, groups_ind,
                               heat=nc.heat(), lhb=pulse.load_lhb(),
                               stage=stage, cap=cap,
-                              prev_map=prev_map, prev_date=prev_date)
+                              prev_map=prev_map, prev_date=prev_date,
+                              top=999)   # 全量算：结论缓存要覆盖「放弃」档，前端只展示前 12
         # 卖出侧：在 position_watch 的个股结论上叠一层板块环境裁决
         try:
             pw = pwatch.snapshot() or {}
@@ -2266,6 +2267,23 @@ def api_pulse():
         except Exception as e:
             payload["auto_confirmed"] = 0
             payload["auto_confirm_err"] = f"{type(e).__name__}: {e}"
+        # 2026-12-15：把指令台结论落成紧凑缓存，给封板通道（intel_sentinel.sealed_tick）出单前查。
+        # 此前两条通道各判各的：确认台给「放弃」的二六三出排队单，指令台同时说放弃，用户无从判断。
+        try:
+            _pvf = config.BASE_DIR / "data" / f"pulse_verdicts_{datetime.now().strftime('%Y-%m-%d')}.json"
+            _pvf.parent.mkdir(parents=True, exist_ok=True)
+            _pvf.write_text(json.dumps({
+                str(i.get("code")): {
+                    "name": i.get("name"), "verdict": i.get("verdict"),
+                    "score": i.get("score"), "reason": i.get("reason"),
+                    "theme_zt": i.get("theme_zt"),
+                } for i in (payload.get("items") or [])
+            }, ensure_ascii=False), encoding="utf-8")
+        except Exception as e:
+            print(f"[pulse] 结论缓存写入失败: {type(e).__name__}: {e}")
+        payload["items_total"] = len(payload.get("items") or [])
+        if len(payload.get("items") or []) > 12:
+            payload["items"] = payload["items"][:12]   # 前端仍只展示前 12，全量已进缓存
         return jsonify(payload)
     except Exception as e:
         return jsonify({"error": f"{type(e).__name__}: {e}",

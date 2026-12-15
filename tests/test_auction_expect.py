@@ -27,13 +27,13 @@ def box(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _rows(monkeypatch, quotes):
+def _rows(monkeypatch, quotes, phase="auction"):
     def fake_quote(code):
         pct, price, prev, limit = quotes[code]
         return {"name": code, "price": price, "limit": limit, "prev": prev, "pct": pct,
                 "vol": 0, "amt": 0}
     monkeypatch.setattr(aw, "quote", fake_quote)
-    return aw.snapshot(aw.load_watch(), "auction")
+    return aw.snapshot(aw.load_watch(), phase)
 
 
 def _by(rows, code):
@@ -95,3 +95,57 @@ def test_top_list_stock_gets_expect_merged(box):
     w = {str(s["code"]): s for s in aw.load_watch()}
     assert w["600877"]["src"] == "top"
     assert w["600877"]["expect_pct"] == 4.0
+
+
+# ---- 2026-12-16 追加：向下破位门槛 expect_down ----
+
+
+def test_break_down_fires_below_line(monkeypatch, box):
+    # 燕东微破位线 -5.0%，给 -5.2% 算破位，同时向上门槛必须仍判"未达"
+    rows = _rows(monkeypatch, {"688172": (-5.2, 49.82, 52.55, 63.06)})
+    r = _by(rows, "688172")
+    assert r["expect_down"] == -5.0
+    assert r["break_down"] is True
+    assert r["beat"] is False
+
+
+def test_break_down_not_fired_above_line(monkeypatch, box):
+    rows = _rows(monkeypatch, {"688172": (-1.0, 52.02, 52.55, 63.06)})
+    r = _by(rows, "688172")
+    assert r["break_down"] is False
+    assert r["beat"] is False
+
+
+def test_two_directions_alert_separately(monkeypatch, box):
+    # 竞价里价格会来回摆：先破位再拉过门槛，两个方向都要留痕，不能互相吞掉
+    down = _rows(monkeypatch, {"688313": (-4.3, 86.69, 90.58, 108.70)})
+    first = aw.collect_alerts(down, "auction")
+    assert [(a["code"], a["dir"]) for a in first] == [("688313", "down")]
+
+    up = _rows(monkeypatch, {"688313": (4.2, 94.38, 90.58, 108.70)})
+    second = aw.collect_alerts(up, "auction")
+    assert sorted((a["code"], a["dir"]) for a in second) == [("688313", "down"), ("688313", "up")]
+
+
+def test_same_direction_not_repeated(monkeypatch, box):
+    rows = _rows(monkeypatch, {"688825": (-2.4, 39.11, 40.07, 48.08)})
+    assert len(aw.collect_alerts(rows, "auction")) == 1
+    assert len(aw.collect_alerts(rows, "auction")) == 1
+
+
+def test_idle_never_breaks_down(monkeypatch, box):
+    rows = _rows(monkeypatch, {"688825": (-2.4, 39.11, 40.07, 48.08)}, phase="idle")
+    assert _by(rows, "688825")["break_down"] is None
+    assert aw.collect_alerts(rows, "idle") == []
+
+
+def test_kcb_new_five_in_pool(box):
+    # 2026-12-16 补进来的科创50 新调入五只：都在池里，且两头门槛都写死了
+    w = {str(s["code"]): s for s in aw.load_watch()}
+    for code in ("688825", "688172", "688200", "688313", "688783"):
+        assert code in w, code
+        assert w[code]["src"] == "extra"
+        assert w[code]["expect_pct"] > 0, code
+        assert w[code]["expect_down"] < 0, code
+        assert w[code]["prev_amt"] > 0, code
+

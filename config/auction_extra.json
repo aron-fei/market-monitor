@@ -1,7 +1,7 @@
 {
- "_readme": "手工关注池（进库，不随 auction_pick.py 每日 TOP10 覆盖丢失）。auction_watch.py 会把它和 data/auction_watch.json 合并去重后一起盯。expect_pct=竞价涨幅门槛（%），竞价涨幅达到即弹提示；expect_note=为什么这个门槛；tag=归类。prev_amt=基准日成交额（元），只用来算竞价量比。",
+ "_readme": "手工关注池（进库，不随 auction_pick.py 每日 TOP10 覆盖丢失）。auction_watch.py 会把它和 data/auction_watch.json 合并去重后一起盯。expect_pct=竞价涨幅「向上」门槛（%），达到即弹「超预期」；expect_down=「向下」破位门槛（负数），跌破即弹「破位」——两头都是事前写死，事后不改，弹出的每条都能被次日验证；expect_note=为什么这么设；tag=归类。prev_amt=基准日成交额（元），只用来算竞价量比。",
  "date": "2026-12-15",
- "source": "2026-12-15 收盘复盘手工指定：退潮四候选 + 抱团主线 + 老核心",
+ "source": "2026-12-15 收盘复盘手工指定：退潮四候选 + 抱团主线 + 老核心；2026-12-16 早晨追加科创50 新调入五只（燕东微/华峰测控/仕佳光子/西安奕材/长鑫科技），对应英伟达暂停四款合规 AI 芯片对华出货（路透 12-15 15:10 中文媒体推送）",
  "stocks": [
   {
    "code": "002467",
@@ -121,6 +121,66 @@
    "expect_note": "今日高开低走收-0.8%，次日高开≥3%才算修复",
    "seat_fund": 0,
    "prev_amt": 2037000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "688825",
+   "name": "长鑫科技",
+   "tag": "科创50调入·存储",
+   "expect_pct": 2.0,
+   "expect_down": -2.0,
+   "expect_note": "12/15 收 40.07（-0.57%）、流通 1804 亿，DRAM 国产替代龙头；大票竞价 +2% 已是资金明确表态，跌破 -2% 说明利空定价成立",
+   "seat_fund": 0,
+   "prev_amt": 5224000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "688172",
+   "name": "燕东微",
+   "tag": "科创50调入·最强",
+   "expect_pct": 5.0,
+   "expect_down": -5.0,
+   "expect_note": "12/15 从 -5.3% 拉到 +6.77%（振幅 15%）是五只里唯一被抢的；次日竞价 ≥+5% 才算抢筹延续，≤-5% 说明那笔抢筹全被否",
+   "seat_fund": 0,
+   "prev_amt": 1918000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "688313",
+   "name": "仕佳光子",
+   "tag": "科创50调入·光芯片",
+   "expect_pct": 4.0,
+   "expect_down": -4.0,
+   "expect_note": "光芯片/光模块，英伟达停供是「链断」还是「国产替代」双向读法；竞价 ≥+4% 读成替代、≤-4% 读成断链",
+   "seat_fund": 0,
+   "prev_amt": 1701000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "688200",
+   "name": "华峰测控",
+   "tag": "科创50调入·设备",
+   "expect_pct": 3.0,
+   "expect_down": -3.0,
+   "expect_note": "测试设备，纯国产替代受益方；竞价 ≥+3% 说明制裁被读成设备利好，≤-3% 说明不买账",
+   "seat_fund": 0,
+   "prev_amt": 1591000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "688783",
+   "name": "西安奕材",
+   "tag": "科创50调入·硅片",
+   "expect_pct": 3.0,
+   "expect_down": -3.0,
+   "expect_note": "12 英寸硅片（未盈利 -U），跟着半导体整体走；竞价 ≥+3% 才算板块有承接，≤-3% 是跟跌",
+   "seat_fund": 0,
+   "prev_amt": 1289000000,
    "boards": 0,
    "seal_pct": 0
   }

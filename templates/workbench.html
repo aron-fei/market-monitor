@@ -6283,13 +6283,16 @@ function auAlertPop(d) {
   const fresh = list.filter(a => seen.indexOf(a.id) < 0);
   if (!fresh.length) return;
 
-  const line = a => `${a.name} ${a.code} ${Number(a.pct || 0).toFixed(2)}%（门槛 ≥${Number(a.expect_pct || 0).toFixed(1)}%）${a.tag ? '·' + a.tag : ''}`;
-  toast('🎯 竞价超预期：' + fresh.map(line).join('  |  '), 10000);
+  const line = a => `${a.name} ${a.code} ${Number(a.pct || 0).toFixed(2)}%（${a.dir === 'down' ? '破位线 ≤' + Number(a.line != null ? a.line : a.expect_down || 0).toFixed(1) + '%' : '门槛 ≥+' + Number(a.line != null ? a.line : a.expect_pct || 0).toFixed(1) + '%'}）${a.tag ? '·' + a.tag : ''}`;
+  const nUp = fresh.filter(a => a.dir !== 'down').length;
+  const nDn = fresh.filter(a => a.dir === 'down').length;
+  const head = [nUp ? '超预期 ' + nUp + ' 只' : '', nDn ? '破位 ' + nDn + ' 只' : ''].filter(Boolean).join(' / ');
+  toast('🎯 竞价 ' + head + '：' + fresh.map(line).join('  |  '), 10000);
 
   fresh.forEach(a => {
     try {
       if (window.Notification && Notification.permission === 'granted') {
-        new Notification('🎯 竞价超预期 · ' + a.name, {
+        new Notification((a.dir === 'down' ? '⚠️ 竞价破位 · ' : '🎯 竞价超预期 · ') + a.name, {
           body: line(a) + (a.note ? '\n' + a.note : ''),
           tag: a.id,
         });
@@ -6299,7 +6302,7 @@ function auAlertPop(d) {
   if (fresh.length && typeof spSpeak === 'function') {
     try {
       unlockSpeech();
-      spSpeak('竞价超预期，' + fresh.map(a => a.name).join('、'));
+      spSpeak('竞价' + head + '，' + fresh.map(a => a.name).join('、'));
     } catch (e) { /* 语音可选，失败不影响 */ }
   }
   fresh.forEach(a => seen.push(a.id));
@@ -6323,7 +6326,7 @@ function loadAuctionLive() {
     const BG = { strong: '#fef2f2', mid: '#fff7ed', weak: '#f8fafc', idle: '#ffffff' };
     const rows = (d.rows || []).slice();
     // 关注池（手工指定）与「已达预期」的票顶到前面：这两类是今天真正要动手看的
-    const rank = r => (r.beat === true ? 2 : 0) + ((r.src === 'extra' || r.in_extra) ? 1 : 0);
+    const rank = r => ((r.beat === true || r.break_down === true) ? 2 : 0) + ((r.src === 'extra' || r.in_extra) ? 1 : 0);
     if (d.phase !== 'idle') rows.sort((a, b) => (rank(b) - rank(a)) ||
       ((b.score == null ? -1 : b.score) - (a.score == null ? -1 : a.score)));
     if (bd) bd.innerHTML = rows.length ? rows.map(r => {
@@ -6332,9 +6335,10 @@ function loadAuctionLive() {
       const c = COLOR[lv] || '#64748b';
       const ratio = r.phase === 'idle' || !r.ratio ? '—' : (r.ratio * 100).toFixed(0) + '%';
       const score = r.score == null ? '—' : Number(r.score).toFixed(0);
-      const expCell = r.expect_pct == null
-        ? '<span class="hint">—</span>'
-        : `<b style="color:${r.beat === true ? '#dc2626' : (r.beat === false ? '#94a3b8' : '#64748b')}">≥${r.expect_pct > 0 ? '+' : ''}${Number(r.expect_pct).toFixed(1)}%</b><br><span class="hint">${r.beat === true ? '✅ 超预期' : (r.beat === false ? '未达' : '待竞价')}</span>`;
+      const expParts = [];
+      if (r.expect_pct != null) expParts.push(`<b style="color:${r.beat === true ? '#dc2626' : '#94a3b8'}">≥+${Number(r.expect_pct).toFixed(1)}%</b> <span class="hint">${r.beat === true ? '✅ 超预期' : (r.beat === false ? '未达' : '待竞价')}</span>`);
+      if (r.expect_down != null) expParts.push(`<b style="color:${r.break_down === true ? '#16a34a' : '#94a3b8'}">≤${Number(r.expect_down).toFixed(1)}%</b> <span class="hint">${r.break_down === true ? '⚠ 破位' : (r.break_down === false ? '未破' : '待竞价')}</span>`);
+      const expCell = expParts.length ? expParts.join('<br>') : '<span class="hint">—</span>';
       const tagChip = r.tag ? `<span class="hint" style="color:#7c3aed;font-weight:700">${esc(r.tag)}</span><br>` : '';
       return `<tr style="background:${BG[lv] || '#fff'}">
         <td>${tagChip}<b style="font-size:13.5px">${esc(r.name)}</b><br><span class="hint">${esc(r.code)} · ${esc(r.ts || '')}</span></td>

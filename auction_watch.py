@@ -145,17 +145,30 @@ def _expect(w: dict, q: dict, phase: str) -> dict:
     为什么用涨幅门槛而不是综合分：竞价时只有价格和量能两个可观测项，综合分里
     的封单/连板系数是昨日残值，拿来卡"今天强不强"会自相矛盾。门槛必须是事前
     写死的一句话，事后不改 —— 这样弹出的每一条都能被验证对不对。
+
+    2026-12-16 加 expect_down（破位门槛，负数）：像英伟达停供这种「利多利空都能
+    解释」的消息，只设向上门槛等于只盯一半 —— 五只科创票大概率低开，向上门槛
+    一条都不会响，监控等于没补。跌破 expect_down 也弹，方向标 down，用来确认
+    利空真的被定价。
     """
-    exp = w.get("expect_pct")
-    if exp is None:
+    up, dn = w.get("expect_pct"), w.get("expect_down")
+    if up is None and dn is None:
         return {}
-    exp = float(exp)
-    met = None if phase == "idle" else (q["pct"] >= exp)
+    up = None if up is None else float(up)
+    dn = None if dn is None else float(dn)
+    pct = q["pct"]
+    if phase == "idle":
+        met = brk = None
+    else:
+        met = None if up is None else (pct >= up)
+        brk = None if dn is None else (pct <= dn)
     return {
-        "expect_pct": exp,
+        "expect_pct": up,
+        "expect_down": dn,
         "expect_note": w.get("expect_note") or "",
         "tag": w.get("tag") or "",
         "beat": met,
+        "break_down": brk,
     }
 
 
@@ -188,7 +201,7 @@ def load_watch() -> list:
             if c in seen:
                 for r in rows:
                     if str(r.get("code")) == c:
-                        for k in ("expect_pct", "expect_note", "tag"):
+                        for k in ("expect_pct", "expect_down", "expect_note", "tag"):
                             if s.get(k) is not None:
                                 r[k] = s[k]
                         r["in_extra"] = True
@@ -246,6 +259,10 @@ def summarize(rows: list, phase: str) -> str:
     if beats:
         beat_txt = "；超预期 %d 只：%s" % (
             len(beats), "、".join("%s(%+.1f%%)" % (b["name"], b.get("pct") or 0) for b in beats))
+    brks = [r for r in ok if r.get("break_down") is True]
+    if brks:
+        beat_txt += "；破位 %d 只：%s" % (
+            len(brks), "、".join("%s(%+.1f%%)" % (b["name"], b.get("pct") or 0) for b in brks))
     if phase == "open":
         return "开盘 %d/%d 已封板；最强 %s（%s，%s板，封单占流通 %.1f%%）%s" % (
             atl, len(ok), top["name"], top["verdict"], top["boards"], top["seal_pct"], beat_txt)
@@ -272,38 +289,47 @@ def load_alerts(day: str | None = None) -> list:
 
 
 def collect_alerts(rows: list, phase: str) -> list:
-    """关注池里「竞价涨幅达到预期门槛」的票，每票每天只弹一次。
+    """关注池里「竞价涨幅达到预期门槛」的票，每票每方向每天只弹一次。
 
     落盘而不是只放在 live.json：live.json 每 15 秒整份覆盖，9:35 收工后又被
     最后一份覆盖，页面晚开几分钟就再也看不到弹过什么。当天已弹清单必须独立存。
+
+    去重键是 code#dir 而不是 code：竞价里价格会来回摆，一只票可能先在 9:16
+    跌破破位线、再在 9:24 冲过向上门槛，两个方向都是真信号，都要留痕。
     """
     day = datetime.now().strftime("%Y-%m-%d")
     alerts = load_alerts(day)
     # 只在 9:15-9:30 的竞价窗口判弹：9:30 之后价格是开盘后的价，再叫"竞价超预期"就是骗自己
     if phase not in ("auction", "pre_open"):
         return alerts
-    have = {str(a.get("code")) for a in alerts}
+    have = {"%s#%s" % (a.get("code"), a.get("dir") or "up") for a in alerts}
     fresh = []
     for r in rows:
-        if r.get("err") or r.get("beat") is not True:
+        if r.get("err"):
             continue
         c = str(r.get("code"))
-        if c in have:
-            continue
-        item = {
-            "id": "%s@%s" % (c, datetime.now().strftime("%Y%m%d%H%M")),
-            "code": c,
-            "name": r.get("name") or "",
-            "pct": r.get("pct"),
-            "expect_pct": r.get("expect_pct"),
-            "tag": r.get("tag") or "",
-            "src": r.get("src") or "top",
-            "note": r.get("expect_note") or "",
-            "at": datetime.now().strftime("%H:%M:%S"),
-        }
-        alerts.append(item)
-        fresh.append(item)
-        have.add(c)
+        for d, hit in (("up", r.get("beat") is True), ("down", r.get("break_down") is True)):
+            key = "%s#%s" % (c, d)
+            if not hit or key in have:
+                continue
+            line = r.get("expect_pct") if d == "up" else r.get("expect_down")
+            item = {
+                "id": "%s@%s@%s" % (c, d, datetime.now().strftime("%Y%m%d%H%M")),
+                "code": c,
+                "name": r.get("name") or "",
+                "dir": d,
+                "pct": r.get("pct"),
+                "expect_pct": r.get("expect_pct"),
+                "expect_down": r.get("expect_down"),
+                "line": line,
+                "tag": r.get("tag") or "",
+                "src": r.get("src") or "top",
+                "note": r.get("expect_note") or "",
+                "at": datetime.now().strftime("%H:%M:%S"),
+            }
+            alerts.append(item)
+            fresh.append(item)
+            have.add(key)
     if fresh:
         p = _alert_path(day)
         tmp = p.with_suffix(".tmp")
@@ -311,8 +337,11 @@ def collect_alerts(rows: list, phase: str) -> list:
                        encoding="utf-8")
         os.replace(tmp, p)
         for a in fresh:
-            print("[auction] 超预期弹提示：%s %s 竞价 %+.2f%%（门槛 +%.1f%%）"
-                  % (a["code"], a["name"], a["pct"] or 0, a["expect_pct"] or 0), flush=True)
+            print("[auction] %s弹提示：%s %s 竞价 %+.2f%%（%s %.1f%%）"
+                  % ("超预期" if a["dir"] == "up" else "破位",
+                     a["code"], a["name"], a["pct"] or 0,
+                     "门槛 ≥+" if a["dir"] == "up" else "破位线 ≤",
+                     a["line"] or 0), flush=True)
     return alerts
 
 
@@ -345,13 +374,20 @@ def to_md(rows: list, phase: str, title: str) -> str:
         if r.get("err"):
             out.append("| %s %s | - | - | 抓取失败 | - | - | - | %s |" % (r["name"], r["code"], r["err"]))
             continue
-        exp = r.get("expect_pct")
-        if exp is None:
-            exp_txt = "—"
-        elif r.get("beat") is None:
-            exp_txt = "≥%+.1f%% 待竞价" % exp
-        else:
-            exp_txt = "≥%+.1f%% %s" % (exp, "✅超预期" if r.get("beat") else "未达")
+        parts = []
+        if r.get("expect_pct") is not None:
+            up = r["expect_pct"]
+            if r.get("beat") is None:
+                parts.append("≥%+.1f%% 待竞价" % up)
+            else:
+                parts.append("≥%+.1f%% %s" % (up, "✅超预期" if r.get("beat") else "未达"))
+        if r.get("expect_down") is not None:
+            dn = r["expect_down"]
+            if r.get("break_down") is None:
+                parts.append("≤%+.1f%% 待竞价" % dn)
+            else:
+                parts.append("≤%+.1f%% %s" % (dn, "⚠破位" if r.get("break_down") else "未破"))
+        exp_txt = " / ".join(parts) if parts else "—"
         tag = ("[%s] " % r["tag"]) if r.get("tag") else ""
         out.append(
             "| %s%s %s | %s | %.2f亿 / %.1f%% | %.2f（%+.2f%%） | %.0f%% | %.0f | %s | %s（%s） |"

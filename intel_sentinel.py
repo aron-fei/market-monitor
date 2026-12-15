@@ -739,12 +739,21 @@ class IntelSentinel:
             return
         if force:
             self._reset_sealed_today()
-        sealed = []
+        sealed, stale = [], 0
         for r in rows.values():
             zt = float(r.get("zt_price") or 0)
             px = float(r.get("price") or 0)
             pct = float(r.get("pct") or 0)
             if zt <= 0 or px <= 0 or pct < SEAL_PCT or px < zt - 0.005:
+                continue
+            to = float(r.get("turnover") or 0)
+            vr = float(r.get("vol_ratio") or 0)
+            # 2026-12-15：09:25:13 抢跑扫描，快照还没回填，换手/量比全 0，
+            # 结果把「数据刚好刷到涨停价的普通票」当封板票出了单（神州信息/华新精科 09:30 全炸），
+            # 真一字（华电辽能/浙大网新/中恒电气）那一刻价格还没刷到涨停价，被滤掉了。
+            # 换手和量比同时为 0 = 快照未回填，本轮不采信。
+            if to == 0 and vr == 0:
+                stale += 1
                 continue
             op = float(r.get("open") or 0)
             one_word = bool(op) and abs(op - zt) < 0.011
@@ -755,9 +764,35 @@ class IntelSentinel:
             sealed.append({"code": r["code"], "name": r.get("name") or "",
                            "px": px, "zt": zt, "pct": pct, "one_word": one_word,
                            "thick": round(thick, 2),
-                           "turnover": float(r.get("turnover") or 0),
-                           "vr": float(r.get("vol_ratio") or 0)})
+                           "turnover": to, "vr": vr})
+        # 竞价台（auction_live，同源东财、每 15s 刷新）已确认顶一字的，扫描器不许漏 —— 并集补齐。
+        # thick 借用 auction_live 的 seal_pct（昨日封单占流通%），量纲与实时厚度不同，只参与排序，
+        # 一字票本来就在排序第一档，不影响结论。
+        try:
+            _ap = DATA_DIR / "auction_live.json"
+            if _ap.exists():
+                _ad = json.loads(_ap.read_text(encoding="utf-8"))
+                if str(_ad.get("date")) == today:
+                    _have = {z["code"] for z in sealed}
+                    for _row in (_ad.get("rows") or []):
+                        _c = str(_row.get("code") or "")
+                        if not _row.get("at_limit") or not _c or _c in _have:
+                            continue
+                        sealed.append({"code": _c, "name": _row.get("name") or "",
+                                       "px": float(_row.get("price") or 0),
+                                       "zt": float(_row.get("limit") or 0),
+                                       "pct": float(_row.get("pct") or 0),
+                                       "one_word": True,
+                                       "thick": float(_row.get("seal_pct") or 0),
+                                       "turnover": 0.0,
+                                       "vr": float(_row.get("ratio") or 0)})
+        except Exception as e:
+            print(f"[intel] 竞价台并集失败: {type(e).__name__}: {e}")
         if not sealed:
+            if stale:
+                # 不锁 _sealed_day：下一轮拿到回填后的数据再出单，别把空壳当结论
+                print(f"[intel] 封板扫描：{stale} 只封板但换手/量比全 0（快照未回填），本轮不出单，下一轮再扫")
+                return
             self._sealed_day = today
             print("[intel] 封板扫描：当前无封板票")
             return

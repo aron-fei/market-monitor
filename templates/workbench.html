@@ -2303,19 +2303,24 @@
       <section class="wb-section" data-section="review" hidden data-page-node-id="Dt2AK5EFQp6ix3C1LNMZsR">
         <!-- 竞价晋级台（2026-12-14）：复盘看「昨天谁封得最死」，这里看「今天谁真晋级」——
              9:15 顶不顶一字、竞价量多大、9:30 后有没有回封。10 秒刷新一次，
-             数据和复盘同一套（昨收封单 TOP10），两头接上才算闭环。 -->
+             数据和复盘同一套（昨收封单 TOP10），两头接上才算闭环。
+             2026-12-15 加「手工关注池 + 预期门槛」：config/auction_extra.json 里
+             每只票事前写死一个竞价涨幅门槛，9:15-9:30 达到就弹提示（一票一天一次）。 -->
         <div class="panel" id="au-panel" style="margin-bottom:14px">
           <div class="panel-hd">
             <h3>🎯 竞价晋级台 <span class="hint" id="au-phase">--</span></h3>
             <span style="display:flex;gap:10px;align-items:center">
+              <label style="font-size:12px;display:flex;gap:4px;align-items:center;cursor:pointer" title="开启后竞价超预期会用系统通知弹出，页面在后台也能看到">
+                <input type="checkbox" id="au-pop"> 🔔 桌面通知
+              </label>
               <span class="refresh-note" id="au-status">加载中…</span>
             </span>
           </div>
           <div id="au-summary" style="padding:10px 14px 2px;font-size:13.5px;font-weight:700;color:#0f172a">加载中…</div>
           <div class="rv-scroll" style="max-height:46vh;padding:8px 12px 12px">
             <table class="rv-tbl"><thead><tr>
-              <th style="width:150px">票</th><th>板</th><th>昨封单 / 占流通</th><th>现价</th><th>量比</th><th>晋级分</th><th>判定</th>
-            </tr></thead><tbody id="au-body"><tr><td colspan="7" class="empty-tip">加载中…</td></tr></tbody></table>
+              <th style="width:150px">票</th><th>板</th><th>昨封单 / 占流通</th><th>现价</th><th>量比</th><th>晋级分</th><th>预期</th><th>判定</th>
+            </tr></thead><tbody id="au-body"><tr><td colspan="8" class="empty-tip">加载中…</td></tr></tbody></table>
           </div>
         </div>
         <div id="gate-health-bar" style="display:none;margin-bottom:10px;border-radius:10px;padding:10px 14px;font-size:12.5px;line-height:1.55"></div>
@@ -6243,6 +6248,63 @@ function loadReviewBrief() {
 // 这里把「昨天封单最硬的 10 只」在竞价/开盘前五分钟的实时状态摊开：
 // 顶不顶一字、量有多大、晋级分多少。10 秒轮询，9:35 后自动停。
 let _auTimer = null;
+
+// 桌面通知开关：浏览器要求 Notification 权限必须由用户手势申请，所以挂在这个勾选框上。
+// 关掉只是不弹系统通知，页面内 toast 和语音仍然照常。
+(function () {
+  const box = document.getElementById('au-pop');
+  if (!box) return;
+  const want = localStorage.getItem('wb_au_pop') !== '0';
+  box.checked = want && !!(window.Notification && Notification.permission === 'granted');
+  box.onchange = () => {
+    if (!box.checked) {
+      localStorage.setItem('wb_au_pop', '0');
+      toast('🔕 竞价桌面通知已关闭（页面内提示仍保留）');
+      return;
+    }
+    localStorage.setItem('wb_au_pop', '1');
+    if (!window.Notification) { toast('当前浏览器不支持桌面通知'); box.checked = false; return; }
+    Notification.requestPermission().then(p => {
+      box.checked = (p === 'granted');
+      toast(p === 'granted' ? '🔔 竞价超预期会弹桌面通知' : '浏览器拒绝了通知权限，只能用页面内提示');
+    }).catch(() => { box.checked = false; });
+  };
+})();
+
+// 竞价超预期弹提示（2026-12-15）：关注池里每只票事前写死一个涨幅门槛，9:15-9:30
+// 竞价涨幅够门槛就弹一条，一票一天只弹一次。门槛是事前定死的，事后不改 ——
+// 这样每条弹窗都能被次日走势验证，确认台的质量才有账可算。
+function auAlertPop(d) {
+  const list = (d.alerts || []).filter(a => a && a.id);
+  if (!list.length) return;
+  const key = 'wb_au_seen_' + (d.date || '');
+  let seen = [];
+  try { seen = JSON.parse(localStorage.getItem(key) || '[]') || []; } catch (e) { seen = []; }
+  const fresh = list.filter(a => seen.indexOf(a.id) < 0);
+  if (!fresh.length) return;
+
+  const line = a => `${a.name} ${a.code} ${Number(a.pct || 0).toFixed(2)}%（门槛 ≥${Number(a.expect_pct || 0).toFixed(1)}%）${a.tag ? '·' + a.tag : ''}`;
+  toast('🎯 竞价超预期：' + fresh.map(line).join('  |  '), 10000);
+
+  fresh.forEach(a => {
+    try {
+      if (window.Notification && Notification.permission === 'granted') {
+        new Notification('🎯 竞价超预期 · ' + a.name, {
+          body: line(a) + (a.note ? '\n' + a.note : ''),
+          tag: a.id,
+        });
+      }
+    } catch (e) { /* 通知权限/浏览器不支持都不影响页面 toast */ }
+  });
+  if (fresh.length && typeof spSpeak === 'function') {
+    try {
+      unlockSpeech();
+      spSpeak('竞价超预期，' + fresh.map(a => a.name).join('、'));
+    } catch (e) { /* 语音可选，失败不影响 */ }
+  }
+  fresh.forEach(a => seen.push(a.id));
+  localStorage.setItem(key, JSON.stringify(seen.slice(-300)));
+}
 function loadAuctionLive() {
   const st = $('au-status'), ph = $('au-phase'), sm = $('au-summary'), bd = $('au-body');
   const PHASE = { auction: '· 竞价中 9:15-9:25', pre_open: '· 已定价 9:25-9:30', open: '· 开盘验证 9:30-9:35', idle: '· 非交易时段' };
@@ -6260,27 +6322,41 @@ function loadAuctionLive() {
     const COLOR = { strong: '#dc2626', mid: '#ea580c', weak: '#64748b', idle: '#94a3b8' };
     const BG = { strong: '#fef2f2', mid: '#fff7ed', weak: '#f8fafc', idle: '#ffffff' };
     const rows = (d.rows || []).slice();
-    if (d.phase !== 'idle') rows.sort((a, b) => ((b.score == null ? -1 : b.score) - (a.score == null ? -1 : a.score)));
+    // 关注池（手工指定）与「已达预期」的票顶到前面：这两类是今天真正要动手看的
+    const rank = r => (r.beat === true ? 2 : 0) + ((r.src === 'extra' || r.in_extra) ? 1 : 0);
+    if (d.phase !== 'idle') rows.sort((a, b) => (rank(b) - rank(a)) ||
+      ((b.score == null ? -1 : b.score) - (a.score == null ? -1 : a.score)));
     if (bd) bd.innerHTML = rows.length ? rows.map(r => {
-      if (r.err) return `<tr><td><b>${esc(r.name)}</b><br><span class="hint">${esc(r.code)}</span></td><td colspan="6" class="empty-tip">抓取失败</td></tr>`;
+      if (r.err) return `<tr><td><b>${esc(r.name)}</b><br><span class="hint">${esc(r.code)}</span></td><td colspan="7" class="empty-tip">抓取失败</td></tr>`;
       const lv = r.level || 'idle';
       const c = COLOR[lv] || '#64748b';
       const ratio = r.phase === 'idle' || !r.ratio ? '—' : (r.ratio * 100).toFixed(0) + '%';
       const score = r.score == null ? '—' : Number(r.score).toFixed(0);
+      const expCell = r.expect_pct == null
+        ? '<span class="hint">—</span>'
+        : `<b style="color:${r.beat === true ? '#dc2626' : (r.beat === false ? '#94a3b8' : '#64748b')}">≥${r.expect_pct > 0 ? '+' : ''}${Number(r.expect_pct).toFixed(1)}%</b><br><span class="hint">${r.beat === true ? '✅ 超预期' : (r.beat === false ? '未达' : '待竞价')}</span>`;
+      const tagChip = r.tag ? `<span class="hint" style="color:#7c3aed;font-weight:700">${esc(r.tag)}</span><br>` : '';
       return `<tr style="background:${BG[lv] || '#fff'}">
-        <td><b style="font-size:13.5px">${esc(r.name)}</b><br><span class="hint">${esc(r.code)} · ${esc(r.ts || '')}</span></td>
+        <td>${tagChip}<b style="font-size:13.5px">${esc(r.name)}</b><br><span class="hint">${esc(r.code)} · ${esc(r.ts || '')}</span></td>
         <td><b>${r.boards}</b></td>
         <td>${Number(r.seat_fund_yi || 0).toFixed(2)} 亿<br><span class="hint" style="color:${(r.seal_pct || 0) >= 4 ? '#dc2626' : '#94a3b8'}">占流通 ${Number(r.seal_pct || 0).toFixed(1)}%</span></td>
         <td><b>${Number(r.price || 0).toFixed(2)}</b><br><span style="color:${(r.pct || 0) > 0 ? '#dc2626' : '#16a34a'}">${(r.pct || 0) > 0 ? '+' : ''}${Number(r.pct || 0).toFixed(2)}%</span></td>
         <td>${ratio}</td>
         <td><b style="font-size:15px;color:${c}">${score}</b></td>
+        <td>${expCell}</td>
         <td><b style="color:${c}">${esc(r.verdict || '')}</b><br><span class="hint">${esc(r.why || '')}</span></td>
       </tr>`;
-    }).join('') : '<tr><td colspan="7" class="empty-tip">清单为空</td></tr>';
+    }).join('') : '<tr><td colspan="8" class="empty-tip">清单为空</td></tr>';
+
+    auAlertPop(d);
 
     clearTimeout(_auTimer);
-    // 只有竞价/开盘窗口才轮询，其余时段拉一次就停，别白烧请求
-    if (d.phase && d.phase !== 'idle' && !d.stale) _auTimer = setTimeout(loadAuctionLive, 10000);
+    // 只有竞价/开盘窗口才轮询，其余时段拉一次就停，别白烧请求。
+    // 9:14 打开页面时后端还在 idle，光看 phase 不会开轮询，竞价一到反而弹不出来 ——
+    // 所以按本地时间兜一层窗口判断。
+    const _n = new Date(), _hm = _n.getHours() * 60 + _n.getMinutes();
+    const _inWin = _hm >= 9 * 60 + 13 && _hm <= 9 * 60 + 36;
+    if ((d.phase && d.phase !== 'idle' && !d.stale) || _inWin) _auTimer = setTimeout(loadAuctionLive, 10000);
   }).catch(e => {
     console.warn('auction live', e);
     if (st) st.textContent = '竞价台连接失败';

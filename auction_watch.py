@@ -29,6 +29,7 @@ import config
 
 WATCH_FILE = config.BASE_DIR / "data" / "auction_watch.json"      # auction_pick.py 每日覆盖
 WATCH_FALLBACK = config.BASE_DIR / "config" / "auction_watch.example.json"
+EXTRA_FILE = config.BASE_DIR / "config" / "auction_extra.json"    # 手工关注池，进库，不被每日覆盖
 LIVE_FILE = config.BASE_DIR / "data" / "auction_live.json"        # 工作台读这个
 REPORT_DIR = config.BASE_DIR / "reports"
 
@@ -119,8 +120,10 @@ def grade(q: dict, w: dict, phase: str) -> dict:
 
     if phase == "idle":
         # 盘后跑出来的"一字"是收盘状态，拿全天成交额当竞价量比会失真，直接不给分
-        return {"at_limit": at_limit, "ratio": 0.0, "score": None,
-                "verdict": "待竞价", "why": "9:15 竞价时给晋级结论", "level": "idle"}
+        out = {"at_limit": at_limit, "ratio": 0.0, "score": None,
+               "verdict": "待竞价", "why": "9:15 竞价时给晋级结论", "level": "idle"}
+        out.update(_expect(w, q, phase))
+        return out
 
     if phase == "open":
         if at_limit:
@@ -131,15 +134,71 @@ def grade(q: dict, w: dict, phase: str) -> dict:
     # 颜色跟结论走，不跟分数走 —— 否则会出现"85 分红色但写可晋级"这种自相矛盾
     level = {"强晋级": "strong", "已晋级": "strong", "可晋级": "mid", "待验证": "mid",
              "有分歧": "mid", "走弱": "weak", "放弃": "weak", "未晋级": "weak"}.get(verdict, "weak")
-    return {"at_limit": at_limit, "ratio": round(ratio, 3), "score": score, "verdict": verdict, "why": why, "level": level}
+    out = {"at_limit": at_limit, "ratio": round(ratio, 3), "score": score, "verdict": verdict, "why": why, "level": level}
+    out.update(_expect(w, q, phase))
+    return out
+
+
+def _expect(w: dict, q: dict, phase: str) -> dict:
+    """关注池的「预期门槛」：竞价涨幅达到 expect_pct 就算超预期，要弹提示。
+
+    为什么用涨幅门槛而不是综合分：竞价时只有价格和量能两个可观测项，综合分里
+    的封单/连板系数是昨日残值，拿来卡"今天强不强"会自相矛盾。门槛必须是事前
+    写死的一句话，事后不改 —— 这样弹出的每一条都能被验证对不对。
+    """
+    exp = w.get("expect_pct")
+    if exp is None:
+        return {}
+    exp = float(exp)
+    met = None if phase == "idle" else (q["pct"] >= exp)
+    return {
+        "expect_pct": exp,
+        "expect_note": w.get("expect_note") or "",
+        "tag": w.get("tag") or "",
+        "beat": met,
+    }
+
+
+def _read_stocks(p) -> list:
+    with open(p, encoding="utf-8") as f:
+        return json.load(f).get("stocks") or []
 
 
 def load_watch() -> list:
+    """TOP10 自动清单 + 手工关注池，按代码去重。
+
+    同一只票两边都有时保留 TOP10 那份（封单/连板数据更全），只把预期字段补上。
+    """
+    rows, seen = [], set()
     for p in (WATCH_FILE, WATCH_FALLBACK):
-        if p.exists():
-            with open(p, encoding="utf-8") as f:
-                return json.load(f)["stocks"]
-    raise RuntimeError("盯盘清单不存在：%s" % WATCH_FILE)
+        if not p.exists():
+            continue
+        for s in _read_stocks(p):
+            c = str(s.get("code") or "")
+            if c and c not in seen:
+                seen.add(c)
+                rows.append({**s, "src": "top"})
+        break  # 原来就是「先找到哪个用哪个」，保持语义不变
+
+    if EXTRA_FILE.exists():
+        for s in _read_stocks(EXTRA_FILE):
+            c = str(s.get("code") or "")
+            if not c:
+                continue
+            if c in seen:
+                for r in rows:
+                    if str(r.get("code")) == c:
+                        for k in ("expect_pct", "expect_note", "tag"):
+                            if s.get(k) is not None:
+                                r[k] = s[k]
+                        r["in_extra"] = True
+            else:
+                seen.add(c)
+                rows.append({**s, "src": "extra"})
+
+    if not rows:
+        raise RuntimeError("盯盘清单不存在：%s" % WATCH_FILE)
+    return rows
 
 
 def snapshot(watch: list, phase: str) -> list:
@@ -153,6 +212,9 @@ def snapshot(watch: list, phase: str) -> list:
             "seat_fund_yi": round(float(w.get("seat_fund") or 0) / 1e8, 2),
             "seal_pct": float(w.get("seal_pct") or 0),
             "prev_amt_yi": round(float(w.get("prev_amt") or 0) / 1e8, 2),
+            "src": w.get("src") or "top",
+            "tag": w.get("tag") or "",
+            "in_extra": bool(w.get("in_extra")),
             "ts": ts,
         }
         try:
@@ -179,14 +241,79 @@ def summarize(rows: list, phase: str) -> str:
         return "全部抓取失败，检查网络或代理"
     atl = sum(1 for r in ok if r.get("at_limit"))
     top = max(ok, key=lambda r: r.get("score") or 0)
+    beats = [r for r in ok if r.get("beat") is True]
+    beat_txt = ""
+    if beats:
+        beat_txt = "；超预期 %d 只：%s" % (
+            len(beats), "、".join("%s(%+.1f%%)" % (b["name"], b.get("pct") or 0) for b in beats))
     if phase == "open":
-        return "开盘 %d/%d 已封板；最强 %s（%s，%s板，封单占流通 %.1f%%）" % (
-            atl, len(ok), top["name"], top["verdict"], top["boards"], top["seal_pct"])
+        return "开盘 %d/%d 已封板；最强 %s（%s，%s板，封单占流通 %.1f%%）%s" % (
+            atl, len(ok), top["name"], top["verdict"], top["boards"], top["seal_pct"], beat_txt)
     if phase == "idle":
         hard = max(ok, key=lambda r: r.get("seal_pct") or 0)
         return "非交易时段：展示昨日封单 TOP%d；封单占流通最硬的是 %s（%.1f%%）" % (len(ok), hard["name"], hard["seal_pct"])
-    return "竞价 %d/%d 顶一字；最强 %s（%s，量比 %.0f%%，%s板，封单占流通 %.1f%%）" % (
-        atl, len(ok), top["name"], top["verdict"], top["ratio"] * 100, top["boards"], top["seal_pct"])
+    return "竞价 %d/%d 顶一字；最强 %s（%s，量比 %.0f%%，%s板，封单占流通 %.1f%%）%s" % (
+        atl, len(ok), top["name"], top["verdict"], top["ratio"] * 100, top["boards"], top["seal_pct"], beat_txt)
+
+
+def _alert_path(day: str):
+    return config.BASE_DIR / "data" / ("auction_alerts_%s.json" % day)
+
+
+def load_alerts(day: str | None = None) -> list:
+    day = day or datetime.now().strftime("%Y-%m-%d")
+    p = _alert_path(day)
+    if not p.exists():
+        return []
+    try:
+        return json.loads(p.read_text(encoding="utf-8")).get("alerts") or []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def collect_alerts(rows: list, phase: str) -> list:
+    """关注池里「竞价涨幅达到预期门槛」的票，每票每天只弹一次。
+
+    落盘而不是只放在 live.json：live.json 每 15 秒整份覆盖，9:35 收工后又被
+    最后一份覆盖，页面晚开几分钟就再也看不到弹过什么。当天已弹清单必须独立存。
+    """
+    day = datetime.now().strftime("%Y-%m-%d")
+    alerts = load_alerts(day)
+    # 只在 9:15-9:30 的竞价窗口判弹：9:30 之后价格是开盘后的价，再叫"竞价超预期"就是骗自己
+    if phase not in ("auction", "pre_open"):
+        return alerts
+    have = {str(a.get("code")) for a in alerts}
+    fresh = []
+    for r in rows:
+        if r.get("err") or r.get("beat") is not True:
+            continue
+        c = str(r.get("code"))
+        if c in have:
+            continue
+        item = {
+            "id": "%s@%s" % (c, datetime.now().strftime("%Y%m%d%H%M")),
+            "code": c,
+            "name": r.get("name") or "",
+            "pct": r.get("pct"),
+            "expect_pct": r.get("expect_pct"),
+            "tag": r.get("tag") or "",
+            "src": r.get("src") or "top",
+            "note": r.get("expect_note") or "",
+            "at": datetime.now().strftime("%H:%M:%S"),
+        }
+        alerts.append(item)
+        fresh.append(item)
+        have.add(c)
+    if fresh:
+        p = _alert_path(day)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"date": day, "alerts": alerts}, ensure_ascii=False, indent=1),
+                       encoding="utf-8")
+        os.replace(tmp, p)
+        for a in fresh:
+            print("[auction] 超预期弹提示：%s %s 竞价 %+.2f%%（门槛 +%.1f%%）"
+                  % (a["code"], a["name"], a["pct"] or 0, a["expect_pct"] or 0), flush=True)
+    return alerts
 
 
 def write_live(rows: list, phase: str) -> None:
@@ -202,6 +329,7 @@ def write_live(rows: list, phase: str) -> None:
         "summary": summarize(rows, phase),
         "n": len(rows),
         "rows": rows,
+        "alerts": collect_alerts(rows, phase),
     }
     LIVE_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = LIVE_FILE.with_suffix(".tmp")
@@ -211,17 +339,25 @@ def write_live(rows: list, phase: str) -> None:
 
 def to_md(rows: list, phase: str, title: str) -> str:
     out = [title, "", summarize(rows, phase), "",
-           "| 票 | 板 | 封单/流通 | 竞价 | 量比 | 晋级分 | 结论 |",
-           "|---|---|---|---|---|---|---|"]
+           "| 票 | 板 | 封单/流通 | 竞价 | 量比 | 晋级分 | 预期 | 结论 |",
+           "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         if r.get("err"):
-            out.append("| %s %s | - | - | 抓取失败 | - | - | %s |" % (r["name"], r["code"], r["err"]))
+            out.append("| %s %s | - | - | 抓取失败 | - | - | - | %s |" % (r["name"], r["code"], r["err"]))
             continue
+        exp = r.get("expect_pct")
+        if exp is None:
+            exp_txt = "—"
+        elif r.get("beat") is None:
+            exp_txt = "≥%+.1f%% 待竞价" % exp
+        else:
+            exp_txt = "≥%+.1f%% %s" % (exp, "✅超预期" if r.get("beat") else "未达")
+        tag = ("[%s] " % r["tag"]) if r.get("tag") else ""
         out.append(
-            "| %s %s | %s | %.2f亿 / %.1f%% | %.2f（%+.2f%%） | %.0f%% | %.0f | %s（%s） |"
-            % (r["name"], r["code"], r["boards"], r["seat_fund_yi"], r["seal_pct"],
+            "| %s%s %s | %s | %.2f亿 / %.1f%% | %.2f（%+.2f%%） | %.0f%% | %.0f | %s | %s（%s） |"
+            % (tag, r["name"], r["code"], r["boards"], r["seat_fund_yi"], r["seal_pct"],
                r["price"], r["pct"], r["ratio"] * 100, r["score"] if r["score"] is not None else -1,
-               r["verdict"], r["why"]))
+               exp_txt, r["verdict"], r["why"]))
     return "\n".join(out)
 
 

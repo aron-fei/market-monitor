@@ -1,0 +1,128 @@
+{
+ "_readme": "手工关注池（进库，不随 auction_pick.py 每日 TOP10 覆盖丢失）。auction_watch.py 会把它和 data/auction_watch.json 合并去重后一起盯。expect_pct=竞价涨幅门槛（%），竞价涨幅达到即弹提示；expect_note=为什么这个门槛；tag=归类。prev_amt=基准日成交额（元），只用来算竞价量比。",
+ "date": "2026-12-15",
+ "source": "2026-12-15 收盘复盘手工指定：退潮四候选 + 抱团主线 + 老核心",
+ "stocks": [
+  {
+   "code": "002467",
+   "name": "二六三",
+   "tag": "抱团主线",
+   "expect_pct": 3.0,
+   "expect_note": "华鑫三席今日买2.21亿、彩田路12/14买1.18亿未走，次日高开≥3%才算资金继续加",
+   "seat_fund": 0,
+   "prev_amt": 2915000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "002086",
+   "name": "东方海洋",
+   "tag": "分离候选",
+   "expect_pct": 2.0,
+   "expect_note": "40%换手、龙虎榜净卖2.2亿，次日必须高开有量才不是出货换手",
+   "seat_fund": 0,
+   "prev_amt": 4013000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "002268",
+   "name": "电科网安",
+   "tag": "彩田路被套",
+   "expect_pct": 1.0,
+   "expect_note": "跌停撬板只抬0.6%，彩田路12/9净买约3.1亿仍套；不低开即算超预期",
+   "seat_fund": 0,
+   "prev_amt": 3825000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "600877",
+   "name": "电科芯片",
+   "tag": "首板接力",
+   "expect_pct": 4.0,
+   "expect_note": "今日首板涨停但成交仅3.35亿，接力要高开≥4%且带量，否则是弱首板",
+   "seat_fund": 0,
+   "prev_amt": 335000000,
+   "boards": 1,
+   "seal_pct": 0
+  },
+  {
+   "code": "002242",
+   "name": "九阳股份",
+   "tag": "退潮核心",
+   "expect_pct": 3.0,
+   "expect_note": "老周期核心，预期继续弱；转强（高开≥3%）才提示，弱不提示",
+   "seat_fund": 0,
+   "prev_amt": 4421000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "002642",
+   "name": "荣联科技",
+   "tag": "跌停反转",
+   "expect_pct": 3.0,
+   "expect_note": "跌停无反核，只有高开≥3%才说明有资金接",
+   "seat_fund": 0,
+   "prev_amt": 1560000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "002685",
+   "name": "华东重机",
+   "tag": "跌停反转",
+   "expect_pct": 3.0,
+   "expect_note": "跌停无反核，只有高开≥3%才说明有资金接",
+   "seat_fund": 0,
+   "prev_amt": 1739000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "000158",
+   "name": "常山北明",
+   "tag": "华为算力核心",
+   "expect_pct": 3.0,
+   "expect_note": "华为算力核心跌停，是全市场退潮的锚；它能高开≥3%才有情绪修复",
+   "seat_fund": 0,
+   "prev_amt": 4837000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "000530",
+   "name": "冰山冷热",
+   "tag": "跌停反转",
+   "expect_pct": 3.0,
+   "expect_note": "四候选中被按跌停，只有高开≥3%才算从地板里走出来",
+   "seat_fund": 0,
+   "prev_amt": 2382000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "000888",
+   "name": "峨眉山Ａ",
+   "tag": "触板回落",
+   "expect_pct": 3.0,
+   "expect_note": "今日触板回落、大分歧，次日高开≥3%才算承接住",
+   "seat_fund": 0,
+   "prev_amt": 3139000000,
+   "boards": 0,
+   "seal_pct": 0
+  },
+  {
+   "code": "000721",
+   "name": "西安饮食",
+   "tag": "高开低走",
+   "expect_pct": 3.0,
+   "expect_note": "今日高开低走收-0.8%，次日高开≥3%才算修复",
+   "seat_fund": 0,
+   "prev_amt": 2037000000,
+   "boards": 0,
+   "seal_pct": 0
+  }
+ ]
+}

@@ -1236,8 +1236,9 @@ def build_confirm_items(code, name, price, theme="", why="", source="情报哨�
             import shadow_book
             shadow_book.record(code, name, px, lots,
                                note=str(item.get("note") or "")[:120], source="confirm")
-        except Exception:
-            pass
+        except Exception as e:  # noqa: BLE001
+            # 账本写失败不能连带把已有确认单弄丢，但必须留痕，否则账本会静默缺笔
+            print(f"[intel] 影子账本记失败 {code} {name}: {type(e).__name__}: {e}")
         return item, ""
     except Exception as e:
         return None, f"{type(e).__name__}: {e}"

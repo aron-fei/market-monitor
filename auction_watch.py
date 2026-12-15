@@ -190,6 +190,11 @@ def summarize(rows: list, phase: str) -> str:
 
 
 def write_live(rows: list, phase: str) -> None:
+    # 2026-12-15：09:35:44 一次抓取全失败，把 09:26 那份健康数据覆盖成「全部抓取失败」，
+    # 工作台面板和确认台的 TOP10 并集当场变瞎。宁可停在最后一次成功，也不让失败覆盖。
+    if not [r for r in rows if not r.get("err")]:
+        print("[auction] 本轮全部抓取失败，保留上一份 auction_live.json 不覆盖")
+        return
     payload = {
         "asof": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "date": datetime.now().strftime("%Y-%m-%d"),

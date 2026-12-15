@@ -768,11 +768,13 @@ class IntelSentinel:
         # 竞价台（auction_live，同源东财、每 15s 刷新）已确认顶一字的，扫描器不许漏 —— 并集补齐。
         # thick 借用 auction_live 的 seal_pct（昨日封单占流通%），量纲与实时厚度不同，只参与排序，
         # 一字票本来就在排序第一档，不影响结论。
+        ap_rows = {}
         try:
             _ap = DATA_DIR / "auction_live.json"
             if _ap.exists():
                 _ad = json.loads(_ap.read_text(encoding="utf-8"))
                 if str(_ad.get("date")) == today:
+                    ap_rows = {str(_r.get("code")): _r for _r in (_ad.get("rows") or [])}
                     _have = {z["code"] for z in sealed}
                     for _row in (_ad.get("rows") or []):
                         _c = str(_row.get("code") or "")
@@ -796,7 +798,13 @@ class IntelSentinel:
             self._sealed_day = today
             print("[intel] 封板扫描：当前无封板票")
             return
-        sealed.sort(key=lambda x: (not x["one_word"], -x["thick"]))   # 一字优先，其次封单厚
+        # 2026-12-15 用户口径：所有策略的落盘点都是确认台 —— 昨日复盘选出的封单 TOP10，
+        # 今早若判「强晋级/可晋级/有分歧」，在排队单里必须压过当日随机封板的票。
+        def _review_rank(z):
+            r = ap_rows.get(z["code"]) or {}
+            return {"strong": 3, "good": 2, "mid": 1}.get(str(r.get("level") or ""), 0)
+
+        sealed.sort(key=lambda x: (-_review_rank(x), not x["one_word"], -x["thick"]))
         top = sealed[:SEAL_MAX_PER_DAY]
         ti = theme_index.instance()
         with self._lock:
@@ -839,7 +847,10 @@ class IntelSentinel:
                 if len(got) >= SUB_PER_SEAL:
                     break
             tag = "竞价一字" if x["one_word"] else "盘中封板"
-            why = f"{tag}·涨停价排队·封单{x['thick']}%·换手{x['turnover']}%"
+            _rv = ap_rows.get(x["code"]) or {}
+            _rv_tag = (f"【复盘TOP10·{_rv.get('verdict')}{_rv.get('score')}】"
+                       if _rv.get("level") in ("strong", "good", "mid") else "")
+            why = f"{_rv_tag}{tag}·涨停价排队·封单{x['thick']}%·换手{x['turnover']}%"
             if got:
                 why += f"·打不进则买替代：{'/'.join(got)}"
             items, err = build_confirm_items(

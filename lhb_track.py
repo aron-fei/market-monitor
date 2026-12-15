@@ -56,6 +56,11 @@ def _retry(fn, n=3, **kw):
             return fn(**kw)
         except Exception as e:  # noqa: BLE001
             last = e
+            # 2026-12-15：数据形状类错误（接口返回 None 后下标报错）重试也没用，
+            # 硬重试会把整轮拖死 —— stock_lhb_stock_detail_em 已失效，返回 None，
+            # 5 只票 × 20 天 × 2 方向 × (2 次重试 + sleep) ≈ 15 分钟。
+            if isinstance(e, (TypeError, AttributeError, KeyError, ValueError, IndexError)):
+                raise
             time.sleep(1.5 * (i + 1))
     raise last
 
@@ -368,7 +373,11 @@ def run(date: str, stocks: list | None = None) -> dict:
             "holds": holds,
         })
 
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    # 2026-12-15：并发从 4 降到 1。
+    # 4 线程共享 akshare 的底层连接，对本机代理/东财会堆出一串 ESTABLISHED 后卡死
+    # （实测 19 分钟零进展、CPU 0%、13 条 localhost 连接全挂着）。
+    # 串行单席位实测 1.7 秒，39 路约 1~2 分钟，比卡死划算。
+    with ThreadPoolExecutor(max_workers=1) as ex:
         for i, r in enumerate(ex.map(_one, targets), 1):
             if r is None:
                 continue

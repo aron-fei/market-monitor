@@ -1,0 +1,223 @@
+"""涨停事件流 → 确认台实时评审（2026-12-15 用户定稿）
+
+用户原话拆解：
+  短线精灵实时扫盘 → 扫到符合标准的票就上报确认台 → 确认台打分
+  → 通过就弹确认提示，否决就不弹（但事后要看得出为什么没弹）
+  → 炸板后再回封，短线精灵再上班、再上报、确认台再打分，通过就再弹一次
+  → 买不买、买几手，人自己判断，人自己下单。
+
+为什么不能再"一天扫一次"：
+  09:25–09:45 只扫一轮，等于只认开盘那一刻的封板。10:17 才首封的电子城、
+  09:45 才封的巨轮智能全被漏掉；首封炸了、下午回封的，系统更看不见。
+  真正的强票经常不是开盘那一刻就定型的，所以要改成状态迁移驱动。
+
+本模块只产出「事件 + 评审结论」，不写库、不下单、不碰外部通道。
+落盘：
+  data/zt_fsm_<日期>.json     每票状态机（state/ever_sealed/attempts/厚度）
+  data/zt_events_<日期>.json  当日事件流（面板直接读）
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+import config
+
+DATA_DIR = Path(config.BASE_DIR) / "data"
+SCORE_PASS = 52          # 与指令台 SCORE_WATCH 同口径：过线才值得弹出
+EVENTS_KEEP = 300        # 当日事件最多留这么多条
+MAX_ATTEMPT = 5          # 同一票最多提示 5 次，反复磨的不再喊
+SEAL_PCT_MIN = 9.5       # 视为封板的涨幅门槛（与 intel_sentinel.SEAL_PCT 一致）
+
+
+def _jd(p: Path, default):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def _paths(day: str):
+    return (DATA_DIR / f"zt_fsm_{day}.json", DATA_DIR / f"zt_events_{day}.json")
+
+
+def _thick(r: dict) -> float:
+    """封单厚度 %：买一挂单金额 / 流通市值。与 intel_sentinel.sealed_tick 同口径。"""
+    px = float(r.get("price") or 0)
+    mv = float(r.get("mv_yi") or 0)
+    vol = float(r.get("bid1_vol") or 0)
+    if px <= 0 or mv <= 0 or vol <= 0:
+        return 0.0
+    return round((vol * 100 * px / 1e8) / mv * 100, 2)
+
+
+def scan(md) -> tuple[dict, dict]:
+    """返回 (全量行, 当前封板集合)。"""
+    try:
+        with md.lock:
+            src = list(getattr(md, "full_rows", []) or [])
+    except Exception:
+        return {}, {}
+    rows, sealed = {}, {}
+    for r in src:
+        code = str(r.get("code") or "")
+        if not code:
+            continue
+        rows[code] = r
+        zt = float(r.get("zt_price") or 0)
+        px = float(r.get("price") or 0)
+        pct = float(r.get("pct") or 0)
+        if zt <= 0 or px <= 0 or pct < SEAL_PCT_MIN or px < zt - 0.005:
+            continue
+        sealed[code] = r
+    return rows, sealed
+
+
+def review(code: str, rows: dict, sealed: dict, pv: dict, auc: dict,
+           kind: str, first_thick: float = 0.0) -> dict:
+    """确认台打分：以指令台五维分为基础，叠加复盘档位与事件语义。"""
+    r = sealed.get(code) or rows.get(code) or {}
+    p = pv.get(code) or {}
+    a = auc.get(code) or {}
+
+    notes = []
+    score = float(p.get("score") or 0)
+    if score <= 0:
+        score = 58.0 if code in sealed else 30.0
+        notes.append("指令台无结论，按封板状态估")
+
+    lv = str(a.get("level") or "")
+    if lv == "strong":
+        score += 6
+        notes.append("复盘TOP10强晋级+6")
+    elif lv == "mid":
+        score += 3
+        notes.append("复盘TOP10有分歧+3")
+
+    th = _thick(r)
+    if kind == "reopen":
+        score -= 20
+        notes.append("正在炸板-20")
+    elif kind == "reseal":
+        if th >= max(first_thick * 0.8, 1.0):
+            score += 5
+            notes.append("回封封单未缩水+5")
+        else:
+            score -= 6
+            notes.append("回封封单明显缩水-6")
+        if int(p.get("theme_zt") or 0) >= 3:
+            score += 4
+            notes.append("题材仍有3家以上涨停+4")
+
+    score = round(max(0.0, min(score, 100.0)), 1)
+
+    if kind == "reopen":
+        verdict, why, passed = "炸板", "封板已打开，不再追；有排队单先撤", False
+    elif code not in sealed:
+        verdict, why, passed = "未封", "当前不在涨停价，不上报", False
+    elif score >= SCORE_PASS:
+        verdict = "可打" if score >= 70 else "观察"
+        why = "打分过线，弹确认台" if score >= 70 else "刚过线，提示但不追"
+        passed = True
+    else:
+        verdict, why, passed = "放弃", "打分未过线（与指令台同口径），不弹", False
+
+    return {
+        "score": score, "verdict": verdict, "why": why, "passed": passed,
+        "adjust": "·".join(notes), "thick": th,
+        "reason": str(p.get("reason") or ""),
+    }
+
+
+def step(md, force: bool = False) -> dict:
+    """跑一轮：状态机迁移 → 事件 → 评审 → 落盘。返回本轮新事件。"""
+    now = datetime.now()
+    day = now.strftime("%Y-%m-%d")
+    hm = now.hour * 60 + now.minute
+    in_session = (9 * 60 + 15) <= hm <= (11 * 60 + 35) or (13 * 60) <= hm <= (15 * 60 + 5)
+    if not force and not in_session:
+        return {"events": [], "skipped": "非交易时段"}
+
+    rows, sealed = scan(md)
+    if not rows:
+        return {"events": [], "skipped": "无快照"}
+
+    pv = _jd(DATA_DIR / f"pulse_verdicts_{day}.json", {}) or {}
+    auc_rows = (_jd(DATA_DIR / "auction_live.json", {}) or {}).get("rows") or []
+    auc = {str(x.get("code")): x for x in auc_rows if isinstance(x, dict)}
+
+    st_p, ev_p = _paths(day)
+    fsm = _jd(st_p, {}) or {}
+    ev = _jd(ev_p, {}) or {}
+    events = list(ev.get("events") or [])
+    new = []
+
+    # 只跟踪「当前封板 ∪ 今天曾封过」的票，不可能封的票不进状态机
+    watch = set(sealed) | {c for c, s in fsm.items() if s.get("ever_sealed")}
+    for code in watch:
+        prev = fsm.get(code) or {}
+        was = str(prev.get("state") or "none")
+        is_now = code in sealed
+
+        if was == "none" and is_now:
+            kind = "reseal" if prev.get("ever_sealed") else "first_seal"
+        elif was == "sealed" and not is_now:
+            kind = "reopen"
+        elif was == "reopened" and is_now:
+            kind = "reseal"
+        else:
+            if is_now:
+                prev["thick"] = _thick(sealed[code])
+            fsm[code] = prev
+            continue
+
+        rr = rows.get(code) or sealed.get(code) or {}
+        first_thick = float(prev.get("first_thick") or 0)
+        rv = review(code, rows, sealed, pv, auc, kind, first_thick)
+
+        attempts = int(prev.get("attempts") or 0)
+        if rv["passed"] and attempts < MAX_ATTEMPT:
+            attempts += 1
+        if not first_thick and kind in ("first_seal", "reseal") and is_now:
+            first_thick = rv["thick"]
+
+        fsm[code] = {
+            "name": rr.get("name") or prev.get("name") or "",
+            "state": "sealed" if is_now else "reopened",
+            "ever_sealed": bool(prev.get("ever_sealed")) or is_now,
+            "first_thick": first_thick,
+            "thick": rv["thick"],
+            "attempts": attempts,
+            "reopen_n": int(prev.get("reopen_n") or 0) + (1 if kind == "reopen" else 0),
+            "last_kind": kind,
+            "last_score": rv["score"],
+            "last_verdict": rv["verdict"],
+            "last_at": now.strftime("%H:%M:%S"),
+        }
+
+        e = {
+            "ts": now.strftime("%H:%M:%S"), "code": code,
+            "name": fsm[code]["name"], "kind": kind,
+            "attempt": attempts, "score": rv["score"], "verdict": rv["verdict"],
+            "why": rv["why"], "passed": rv["passed"], "adjust": rv["adjust"],
+            "reason": rv["reason"], "thick": rv["thick"],
+        }
+        new.append(e)
+        events.append(e)
+
+    if len(events) > EVENTS_KEEP:
+        events = events[-EVENTS_KEEP:]
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    st_p.write_text(json.dumps(fsm, ensure_ascii=False, indent=1), encoding="utf-8")
+    ev_p.write_text(json.dumps({
+        "asof": now.strftime("%Y-%m-%d %H:%M:%S"), "day": day, "events": events,
+    }, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    if new:
+        for e in new:
+            flag = "✅" if e["passed"] else "⛔"
+            print(f"[zt] {e['ts']} {flag} {e['name']} {e['kind']} "
+                  f"{e['score']}分 {e['verdict']}（第{e['attempt']}次）{e['why']}")
+    return {"events": new, "n": len(events), "asof": now.strftime("%H:%M:%S")}

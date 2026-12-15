@@ -1024,6 +1024,13 @@ class IntelSentinel:
                     self.refresh(md)
                     last_fetch = time.time()
                 self.sealed_tick(md)
+                # 短线精灵事件流（2026-12-15）：每 30s 扫一轮涨停池状态机，
+                # 首封/炸板/回封各上报一次确认台评审。只记账不出单，出单仍走 sealed_tick。
+                try:
+                    import zt_events
+                    zt_events.step(md)
+                except Exception as e:
+                    print(f"[zt] 事件流异常: {type(e).__name__}: {e}")
                 self.tick(md)
             except Exception as e:
                 print(f"[intel] 线程异常: {type(e).__name__}: {e}")

@@ -2554,6 +2554,15 @@
     </div>
     <!-- ADR-0040：复盘闸门横幅 —— 点确认的那一刻必须看到「本轮为什么只有这几只」 -->
     <div id="rg-confirm-banner" style="padding:12px 22px 0" data-page-node-id="rgConfirmBanner"></div>
+    <!-- 短线精灵事件流（2026-12-15 用户定稿）：首封 / 炸板 / 回封，每条都过一次确认台打分。
+         通过的标「第N次提示」，否决的也留着 —— 没弹出来的时候要能查到为什么没弹。 -->
+    <div id="zt-flow-wrap" style="padding:12px 22px 0" data-page-node-id="ztFlowWrap">
+      <div style="font-size:12px;font-weight:700;color:#1f2328;margin-bottom:6px">
+        ⚡ 短线精灵事件流
+        <span id="zt-flow-sum" style="font-weight:400;color:#8c959f;margin-left:6px">—</span>
+      </div>
+      <div id="zt-flow" style="max-height:200px;overflow:auto;border:1px solid #eaeef2;border-radius:8px"></div>
+    </div>
     <div id="confirm-body" style="padding:14px 22px" data-page-node-id="ShOUorolNU39M1g5goS3RD"></div>
     <div style="padding:10px 22px;border-top:1px solid #eaeef2;background:#f6f8fa;font-size:11px;color:#8c959f" data-page-node-id="yYmSkgwXwhD2DARiu9xxeU">
       💡 价格与手数均可改（默认建议值/现价）· 卖出不超过持仓 · 本单全部处理完会<b>立即写入 50万模拟盘</b>；未处理完的 15:00 兜底写库（未确认视为未成交/未卖出）· 现金不足时请先确认卖出
@@ -8438,6 +8447,36 @@ function _updateConfirmEntry(d) {
     .filter(Boolean).join(' · ') + ' · 点击打开确认台';
   el.style.display = 'flex';
 }
+/* ⚡ 短线精灵事件流（2026-12-15）：首封 / 炸板 / 回封 → 确认台打分 → 通过标第N次提示 */
+const ZT_KIND = { first_seal: '首封', reopen: '炸板', reseal: '回封' };
+function loadZtEvents() {
+  const box = $('zt-flow'); if (!box) return;
+  fetch('/api/zt_events?t=' + Date.now()).then(r => r.json()).then(d => {
+    const all = d.events || [];
+    const evs = all.slice(-24).reverse();
+    const sum = $('zt-flow-sum');
+    if (sum) sum.textContent = d.asof ? `截至 ${d.asof} · 当日 ${all.length} 条` : (d.message || '');
+    if (!evs.length) {
+      box.innerHTML = `<div style="padding:10px 12px;font-size:12px;color:#8c959f">${esc(d.message || '暂无事件')}</div>`;
+      return;
+    }
+    box.innerHTML = evs.map(e => {
+      const reopen = e.kind === 'reopen';
+      const ok = !!e.passed;
+      const color = reopen ? '#cf222e' : (ok ? '#1a7f37' : '#8c959f');
+      const bg = reopen ? '#fff1f0' : (ok ? '#f2fbf5' : '#fafbfc');
+      const icon = reopen ? '💥' : (ok ? '✅' : '⛔');
+      const att = (ok && e.attempt) ? ` · 第${e.attempt}次提示` : '';
+      return `<div style="padding:7px 12px;border-bottom:1px solid #f0f2f4;background:${bg};font-size:12px;display:flex;gap:8px;align-items:baseline">
+        <span style="color:#8c959f;font-variant-numeric:tabular-nums">${esc(e.ts)}</span>
+        <b style="color:${color}">${icon} ${esc(e.name)}</b>
+        <span style="color:${color}">${ZT_KIND[e.kind] || esc(e.kind)}</span>
+        <span style="color:#57606a">${e.score}分 ${esc(e.verdict)}${att}</span>
+        <span style="color:#8c959f;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(e.why)}">${esc(e.why)}</span>
+      </div>`;
+    }).join('');
+  }).catch(() => {});
+}
 function openConfirmManual() {
   // 手动打开必须绕过两道拦截：①「稍后再说」静默锁 ②「×」写入的本会话不再弹名单
   fetch('/api/confirm/pending').then(r => r.json()).then(d => {
@@ -8563,6 +8602,7 @@ function showConfirmModal(preserve) {
   if (sell) bits.push('卖出');
   if (buy) bits.push(`买入 ${buy.session || ''}`);
   $('confirm-subtitle').textContent = `${(buy && buy.date) || (sell && sell.date) || ''} · ${bits.join(' + ')} · 截止 ${(buy && buy.deadline) || (sell && sell.deadline) || '15:00'}`;
+  try { loadZtEvents(); } catch (e) { console.warn('zt events', e); }
   let html = '';
   if (cash) {
     const inflow = cash.sell_inflow > 0 ? ` ＋ 已确认卖出回笼 ¥${fmt(cash.sell_inflow, 0)}` : '';

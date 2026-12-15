@@ -2218,6 +2218,26 @@ def api_overseas():
                     "ts": datetime.now().strftime("%H:%M:%S")})
 
 
+@app.route("/api/zt_events")
+def api_zt_events():
+    """短线精灵事件流（2026-12-15）：首封 / 炸板 / 回封 + 确认台打分结论。
+
+    与 /api/pulse 的区别：pulse 是"当前所有涨停票的横截面打分"（每票一条、会覆盖），
+    这里是"事件流"（只记状态迁移，因此能看出巨轮第一次封、炸了、又回封的三段过程）。
+    """
+    try:
+        day = datetime.now().strftime("%Y-%m-%d")
+        p = config.BASE_DIR / "data" / f"zt_events_{day}.json"
+        if not p.exists():
+            return jsonify({"ok": False, "events": [],
+                            "message": "事件流尚未启动（盘中每 30s 扫一轮）"})
+        d = json.loads(p.read_text(encoding="utf-8"))
+        d["ok"] = True
+        return jsonify(d)
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}", "events": []})
+
+
 @app.route("/api/pulse")
 def api_pulse():
     """盘中指令台（2026-12-12）：每只涨停票一条可执行结论。

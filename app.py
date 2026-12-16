@@ -2984,7 +2984,10 @@ def api_confirm_buy():
         if action == "buy":
             item = next((i for i in items if i["symbol"] == symbol), None)
             if not item:
-                return jsonify({"ok": False, "error": "symbol 不在 confirm 列表"})
+                # 2026-12-16：这一行已经被跳过/删掉了，前端还留着旧 DOM 时点「买入」会走到这里。
+                # 不是真的错，标 stale 让前端刷新重绘，而不是弹一个吓人的报错。
+                return jsonify({"ok": False, "kind": "stale",
+                                "error": "这一项已不在这张确认单里（可能刚被跳过），刷新一下再看"})
             lot_size = _lot_size_for(symbol)
             # 手数：前端可传 actual_lots（手）；缺省用建议手数
             try:
@@ -3046,6 +3049,26 @@ def api_confirm_buy():
             data["items"] = items
         # 本单是否已全部处理完（skip 已删项，故剩下的都是已确认买入）
         all_done = (not items) or all(i.get("actual_lots", 0) > 0 for i in items)
+        if not items:
+            # 整单全被跳过：文件要收口，否则会留一个 items:[] 的 pending 文件——
+            # _read_pending 已忽略它（要求 items 非空），但 15:00 兜底流程还会扫到，
+            # 而界面上又表现为"待确认单突然变空"（2026-12-16 用户报的现象）。
+            # 语义上这张单已经处理完，直接落 .confirmed.json，与"已写库"同口径不再弹。
+            data["status"] = "skipped"
+            data["all_skipped_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            dst = f.parent / (f.name[:-5] + ".confirmed.json")
+            tmp = f.parent / (f.name + ".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(dst)
+            if f.exists():
+                f.unlink()
+            return jsonify({
+                "ok": True, "status": "skipped", "remaining": 0, "items": [],
+                "all_done": True, "db_written": None,
+                "db_message": "整单已全部跳过，不写库", "db_detail": "",
+                "date": data.get("date"), "session": data.get("session"),
+                "deadline": data.get("deadline"),
+            })
         f.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         # ② 立即写库：只在全单处理完时触发一次（避免每次点击都全量扫描）
         db_ok, db_msg, db_detail = None, "", ""

@@ -7710,16 +7710,16 @@ function loadShadow() {
       let html = '';
       if (sp.length) {
         html += `<div style="margin:8px 0 10px;padding:9px 12px;background:#fff8e6;border:1px solid #f0d48a;border-radius:8px;font-size:12px">
-          <b style="color:#9a6700">📤 今日卖点提示（影子持仓 ${sp.length} 只，只提示不触发平仓）</b>
-          ${sp.map(i => `<div style="margin-top:5px;display:flex;gap:8px;align-items:baseline">
+          <b style="color:#9a6700">📤 今日卖点（影子持仓 ${sp.length} 只 · 策略卖价结算，不固定开盘全卖）</b>
+          ${sp.map(i => `<div style="margin-top:5px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap">
             <b>${esc(i.name)}</b><span style="color:#8c959f">${esc(i.symbol)}</span>
             <span style="background:#9a6700;color:#fff;padding:1px 6px;border-radius:3px;font-size:10px">${esc(i.action)}</span>
-            <span>开 ${i.price}（${i.pct > 0 ? '+' : ''}${i.pct}%）· 持 ${i.held_lots} 手 · 建议卖 ${i.recommend_sell_lots} 手</span>
+            <span>策略价 <b style="color:#0969da">${i.price}</b>${i.fallback === '0940' ? '（摸不到按 9:40 时点价）' : ''} · 持 ${i.held_lots} 手 · 建议卖 ${i.recommend_sell_lots} 手</span>
             <span style="color:#656d76">${esc(i.note)}</span></div>`).join('')}
         </div>`;
       }
       if (!(d.bands || []).length) {
-        bands.innerHTML = html + `<div style="font-size:12px;color:#8c959f;padding:6px 0">还没有已结算样本 —— 今天弹的单明天开盘价结算，明天这里才有分档数据。</div>`;
+        bands.innerHTML = html + `<div style="font-size:12px;color:#8c959f;padding:6px 0">还没有已结算样本 —— 今天弹的单明天由策略出卖价后再结算，明天这里才有分档数据。</div>`;
       } else {
         bands.innerHTML = html + `<table style="width:100%;border-collapse:collapse;font-size:12px">
           <tr style="color:#8c959f;text-align:left"><th style="padding:4px 6px">分数段</th><th>笔数</th><th>胜率</th><th>平均收益</th><th>累计盈亏</th><th>结论</th></tr>
@@ -9077,6 +9077,13 @@ function _submitConfirm(kind, symbol, action, idx) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
   }).then(r => r.json()).then(d => {
     if (!d.ok) {
+      if (d.kind === 'stale') {
+        // 这一行已被跳过（旧 DOM 残留）：静默刷新，别弹报错吓人
+        _lastPending = null; _confirmShown = null;
+        toast('这一项已不在确认单里，已为你刷新', 2600);
+        setTimeout(pollConfirm, 300);
+        return;
+      }
       // 校验失败（现金不足/超持仓等）：长提示，让用户看清数字
       toast('⛔ ' + (d.error || '操作失败'), 6000);
       return;
@@ -9087,15 +9094,29 @@ function _submitConfirm(kind, symbol, action, idx) {
     if (d.db_message) setTimeout(() => toast(d.db_message, 6000), 700);
     if (kind === 'buy') P.buy = Object.assign({}, P.buy, { items: d.items || [] });
     else P.sell = Object.assign({}, P.sell, { items: d.items || [] });
+    if (!(d.items || []).length) {
+      // 2026-12-16 修复：剩最后一张单点「不买」/「买入」后 items 被清空时，
+      // 旧逻辑只在 db_written 为真时才关窗，写库失败（db_written=None/False）就
+      // 既不关窗也不重绘 —— 窗口卡在最后一行，再点还报"不在列表"。
+      // 现在：待确认项清零就是结束，关窗 + 提示写库结果，别把人锁在弹窗里。
+      closeConfirmModal(false);
+      _confirmShown = null;
+      _lastPending = null;
+      if (d.db_message) toast(d.db_message, 5000);
+      setTimeout(pollConfirm, 1200);
+      return;
+    }
     if (d.all_done) {
-      // 全单处理完：成功写库则关窗（文件已被 scheduler 改名），失败则保留窗口让用户看到告警
-      if (d.db_written) {
+      // 还有行、但每行都已确认买入
+      if (d.db_written) {          // 写库成功 + 文件已被 scheduler 改名 → 关窗
         closeConfirmModal(false);
         _confirmShown = null;
         _lastPending = null;
+        if (d.db_message) toast(d.db_message, 5000);
         setTimeout(pollConfirm, 1200);
-      } else if (d.db_detail) {
-        toast('写库细节：' + d.db_detail.slice(-160), 8000);
+      } else {                     // 写库没成 → 保留 ✔ 行让人看见，15:00 兜底会再试
+        showConfirmModal(snap);
+        if (d.db_detail) toast('写库细节：' + d.db_detail.slice(-160), 8000);
       }
       return;
     }

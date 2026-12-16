@@ -11,8 +11,10 @@
 三条硬口径：
   1. 所有弹过的单都记，包括「默认 0 手」的放弃档 —— 那是对照组，用来证明阈值该不该调。
   2. 记账价用确认台弹出那一刻的建议价，不看收盘价（否则等于事后美化）。
-  3. 卖出用 T+1 开盘价（打板最保守口径，只赚隔夜溢价）；同时记当日最高/收盘，
-     用来回答「如果拿住能多赚多少」这个问题。
+  3. **卖出也由策略负责**（2026-12-16 用户定）：策略每天 09:32 给一张卖点单，
+     每项写明「动作 + 策略卖价」，账本按这个价成交，不固定"次日开盘全卖"。
+     卖不卖、什么时候卖不是死的：高开就锁溢价、低开就让等反抽，等到就按目标价走、
+     等不到就按兜底时点价走。策略只负责买不负责卖，等于把风险敞口甩给人。
 
 落盘：
   data/shadow_pops_<日期>.json   当日弹单流水（幂等，同票同日同源一条）
@@ -33,7 +35,11 @@ REPORTS_DIR = Path(config.BASE_DIR) / "reports"
 BOOK = DATA_DIR / "shadow_book.json"
 
 CASH_INIT = 500000.0     # 账户本金
-SELL_RULE = "t1_open"    # 结算口径：次日开盘价卖出
+SELL_RULE = "strategy_signal"      # 结算口径：按策略卖点单给的价格成交
+SELL_FALLBACK_RULE = "t1_open"     # 兼容旧账：没有卖点单、且明确要求强制结算时的兜底
+SELL_LATER_TS = "0940"             # 低开等反抽的兜底时点（9:35–9:40 反抽窗口后段）
+SELL_GAP_STRONG = 4.0              # 高开 > +4% → 先卖一半锁溢价
+SELL_GAP_WEAK = -3.0               # 低开 < -3% → 竞价直接走
 
 
 def _pops_path(day: str) -> Path:
@@ -204,41 +210,6 @@ def backfill(day: str | None = None) -> int:
     return n
 
 
-# ---------------- 结算 ----------------
-def settle(day: str | None = None, force: bool = False) -> int:
-    """把 open_date < day 的未结算单，按次日开盘价卖出并结算。返回结算笔数。"""
-    day = day or _today()
-    book = _jd(BOOK, {}) or {}
-    trades = list(book.get("trades") or [])
-    pending = [t for t in trades if t.get("status") == "open" and t.get("open_date", "") < day]
-    if not pending:
-        return 0
-    q = quote([t["code"] for t in pending])
-    n = 0
-    for t in pending:
-        s = q.get(t["code"]) or {}
-        px = float(s.get("open") or 0)
-        if px <= 0:
-            continue
-        cost = float(t.get("amount") or 0)
-        gross = px * float(t.get("shares") or 0)
-        fee = max(5.0, gross * 0.00025) + gross * 0.0005   # 佣金万2.5(低5) + 卖出印花税千0.5
-        pnl = round(gross - fee - cost, 2)
-        t.update({
-            "status": "closed", "close_date": day, "exit_px": round(px, 3),
-            "exit_rule": SELL_RULE, "pnl": pnl,
-            "pnl_pct": round(pnl / cost * 100, 2) if cost > 0 else 0.0,
-            "day_high": s.get("high"), "day_low": s.get("low"), "day_last": s.get("last"),
-            "close_pct": round((float(s.get("last") or 0) - px) / px * 100, 2) if px else 0.0,
-        })
-        n += 1
-        print(f"[shadow] 结算 {t['name']}({t['code']}) 开{px} 成本{cost:.0f} 盈亏{pnl:+.0f} ({t['pnl_pct']:+.2f}%)")
-    book["trades"] = trades
-    book["updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    _js(BOOK, book)
-    return n
-
-
 def sync(day: str | None = None) -> dict:
     """把当日流水合并进主账本（未结算的新单）。"""
     day = day or _today()
@@ -320,15 +291,26 @@ def _hypo_pct(code, px) -> float:
 
 
 # ---------------- 次日卖点提示 ----------------
-def plan_sell(day: str | None = None) -> int:
-    """次日 09:32 给影子持仓弹卖点：写 pending_sell_confirm_<day>.json，确认台会直接弹出来。
+def _sell_plan_path(day: str) -> Path:
+    return REPORTS_DIR / f"shadow_sell_plan_{day}.json"
 
-    用户口径：卖不卖、卖几手由人判断，系统只负责在正确的时间把提示推到确认台。
-    分档依据是隔夜跳空，因为打板赚的就是这一口溢价：
-      高开 > +4%  → 强势，建议先卖一半锁定，剩下看能不能封板
-      高开 0~+4%  → 常规溢价，建议开盘全卖
-      低开 0~-3%  → 别急着砸，等 9:35–9:40 反抽
-      低开 < -3%  → 竞价就走，别等，弱转强是小概率
+
+def _sell_plan(day: str) -> dict:
+    d = _jd(_sell_plan_path(day), {}) or {}
+    return d if isinstance(d, dict) else {}
+
+
+def plan_sell(day: str | None = None) -> int:
+    """次日 09:32 给影子持仓出卖点单：动作 + **策略卖价**（结算就按这个价）。
+
+    用户口径（2026-12-16）：「策略不能只负责买不负责卖。我照确认台的价格和手数买了，
+    卖出就该是策略提示的；什么时候卖出不是死的，要策略给卖出口径然后结算。」
+    所以这里每一项都必须落到一个可结算的价格上，而不是只说"看着办"：
+      高开 > +4%   → SELL_HALF，按开盘价先卖一半锁溢价，剩一半明天继续由策略出价
+      高开 0~+4%   → SELL_ALL，按开盘价全卖（打板只赚隔夜这一口）
+      低开 0~-3%   → SELL_LATER，目标价 = 回平（昨收），9:40 前摸到就按目标价成交，
+                     摸不到按 9:40 那个时点的价成交（兜底，不许拖成"一直拿着"）
+      低开 < -3%   → SELL_ALL，竞价就走，按开盘价成交
     """
     day = day or _today()
     book = _jd(BOOK, {}) or {}
@@ -339,42 +321,176 @@ def plan_sell(day: str | None = None) -> int:
     q = quote([t["code"] for t in pend])
     # 不写 pending_sell_confirm_*：那条通道确认后会真平 50 万模拟盘的仓，
     # 影子持仓本来就没成交，走那条路会污染账户。影子卖点单独落盘，工作台只读展示。
-    path = REPORTS_DIR / f"shadow_sell_plan_{day}.json"
+    path = _sell_plan_path(day)
     items = []
     for t in pend:
         s = q.get(t["code"]) or {}
         prev = float(s.get("prev") or 0) or float(t.get("px") or 0)
         op = float(s.get("open") or 0) or prev
         gap = (op - prev) / prev * 100 if prev > 0 else 0.0
-        if gap > 4:
-            act, note = "SELL_HALF", f"影子｜高开{gap:+.1f}%，先卖一半锁溢价，剩下看能否封板"
+        code = str(t.get("code") or "")
+        lots = int(t.get("lots") or 0)
+        shares = int(t.get("shares") or 0)
+        if gap > SELL_GAP_STRONG:
+            act, px, fb = "SELL_HALF", op, "open"
+            note = f"影子｜高开{gap:+.1f}%，开盘价 {op:.2f} 先卖一半锁溢价，剩一半明天继续出价"
         elif gap >= 0:
-            act, note = "SELL_ALL", f"影子｜高开{gap:+.1f}%，开盘全卖（打板只赚隔夜这一口）"
-        elif gap > -3:
-            act, note = "SELL_LATER", f"影子｜低开{gap:+.1f}%，别砸在开盘，等 9:35–9:40 反抽"
+            act, px, fb = "SELL_ALL", op, "open"
+            note = f"影子｜高开{gap:+.1f}%，开盘价 {op:.2f} 全卖（打板只赚隔夜这一口）"
+        elif gap > SELL_GAP_WEAK:
+            act, px, fb = "SELL_LATER", round(max(prev, op), 3), SELL_LATER_TS
+            note = (f"影子｜低开{gap:+.1f}%，不砸开盘：目标价 {px:.2f}（回平），"
+                    f"9:{SELL_LATER_TS[2:]} 前摸到按目标价成交，摸不到按时点价成交")
         else:
-            act, note = "SELL_ALL", f"影子｜低开{gap:+.1f}%，竞价就走，弱转强是小概率"
-        prev_it = {}
+            act, px, fb = "SELL_ALL", op, "open"
+            note = f"影子｜低开{gap:+.1f}%，竞价就走，按开盘价 {op:.2f} 成交"
+        sell_lots = lots if act != "SELL_HALF" else max(1, lots // 2)
         items.append({
-            "name": t.get("name") or "", "symbol": t.get("code"),
+            "name": t.get("name") or "", "symbol": code,
             "action": act,
-            "held_lots": int(t.get("lots") or 0),
-            "held_shares": int(t.get("shares") or 0),
-            "recommend_sell_lots": int(t.get("lots") or 0) if act != "SELL_HALF" else max(1, int(t.get("lots") or 0) // 2),
-            "recommend_sell_shares": int(t.get("shares") or 0) if act != "SELL_HALF" else max(100, int(t.get("shares") or 0) // 2),
-            "price": round(op, 3), "pct": round(gap, 2),
+            "rule": act,
+            "price": round(float(px), 3),          # 策略卖价：结算就用它
+            "fallback": fb,                        # open=开盘价可成交；0940=摸不到目标价时按 9:40 价
+            "gap_pct": round(gap, 2),
+            "held_lots": lots,
+            "held_shares": shares,
+            "recommend_sell_lots": sell_lots,
+            "recommend_sell_shares": sell_lots * _lot(code),
             "note": note,
             "actual_sell": False, "actual_lots": 0, "actual_shares": 0, "actual_sell_price": 0.0,
         })
     data = {
         "date": day, "deadline": "15:00", "status": "pending",
-        "instruction": ("影子卖点提示：按隔夜跳空给的参考动作，只做提示，不触发真实平仓。"
-                        "执行与否你自己判断。"),
+        "rule": SELL_RULE,
+        "instruction": ("影子卖点：每项都带策略卖价，收盘后账本按这个价成交。"
+                        "卖几手、卖不卖由你判断，但风险敞口由策略负责给出价。"),
         "items": items,
     }
     _js(path, data)
-    print(f"[shadow] 卖点提示 {len(items)} 项 -> {path}")
+    print(f"[shadow] 卖点单 {len(items)} 项 -> {path}")
     return len(items)
+
+
+def _price_at(code: str, hhmm: str = SELL_LATER_TS) -> float:
+    """取当日分时在 hhmm（含）之后第一个点的价格。拿不到返回 0。"""
+    try:
+        import timeline
+        tl = timeline.build(code)
+        for t, px, _avg in (tl.get("points") or []):
+            ts = str(t).zfill(4)
+            if ts >= hhmm:
+                return float(px or 0)
+    except Exception as e:
+        print(f"[shadow] 分时取价失败 {code}: {type(e).__name__}: {e}")
+    return 0.0
+
+
+def _fill_price(it: dict, s: dict) -> tuple:
+    """按策略价成交。返回 (成交价, 说明)。
+
+    fallback=open：策略价就是开盘价，开盘一定能成交。
+    fallback=0940：策略价是反抽目标价，当日最高摸到才按目标价成交；
+                   摸不到 → 9:40 时点价 → 再不行用收盘价（不许无限期挂着不结算）。
+    """
+    px = float(it.get("price") or 0)
+    if px <= 0:
+        return 0.0, "no_price"
+    fb = str(it.get("fallback") or "open")
+    if fb == "open":
+        return px, "strategy_price"
+    high = float((s or {}).get("high") or 0)
+    if high >= px:
+        return px, "target_hit"
+    at = _price_at(str(it.get("symbol") or ""))
+    if at > 0:
+        return at, "fallback_%s" % SELL_LATER_TS
+    last = float((s or {}).get("last") or 0)
+    if last > 0:
+        return last, "fallback_close"
+    return 0.0, "no_price"
+
+
+# ---------------- 结算 ----------------
+def _close_leg(t: dict, day: str, px: float, shares: int, how: str, action: str) -> float:
+    """结算一笔（或一半）持仓，返回这笔的盈亏。"""
+    cost = float(t.get("px") or 0) * shares
+    gross = px * shares
+    fee = max(5.0, gross * 0.00025) + gross * 0.0005
+    pnl = round(gross - fee - cost, 2)
+    parts = list(t.get("legs") or [])
+    parts.append({"close_date": day, "shares": shares, "exit_px": round(px, 3),
+                  "rule": "%s:%s" % (SELL_RULE, action), "how": how, "pnl": pnl})
+    t["legs"] = parts
+    t["pnl"] = round(float(t.get("pnl") or 0) + pnl, 2)
+    return pnl
+
+
+def settle(day: str | None = None, force: bool = False) -> int:
+    """按**当日策略卖点单**结算影子持仓。返回本次结算的笔数。
+
+    与旧口径的区别：旧的是"不管策略怎么说，次日开盘价全卖"，等于策略只负责买。
+    现在只有策略给出卖点（含卖价）才结算；策略没给价就继续持有——
+    因为"什么时候卖"本身就是策略判断的一部分，不该由账本自己拍一个开盘价。
+    force=True 才允许对没有卖点的旧单按 T+1 开盘价强制结掉（清历史遗留用）。
+    """
+    day = day or _today()
+    book = _jd(BOOK, {}) or {}
+    trades = list(book.get("trades") or [])
+    pending = [t for t in trades if t.get("status") == "open" and t.get("open_date", "") < day]
+    if not pending:
+        return 0
+    plan = _sell_plan(day).get("items") or []
+    sig = {str(it.get("symbol")): it for it in plan}
+    q = quote([t["code"] for t in pending])
+    n = 0
+    for t in pending:
+        s = q.get(t["code"]) or {}
+        it = sig.get(str(t.get("code")))
+        if not it:
+            if not force:
+                continue      # 策略今天没给卖价 → 继续持有，等策略
+            it = {"action": "FORCE", "price": float(s.get("open") or 0),
+                  "fallback": "open", "symbol": t.get("code")}
+        px, how = _fill_price(it, s)
+        if px <= 0:
+            continue
+        action = str(it.get("action") or "")
+        held_shares = int(t.get("shares") or 0)
+        held_lots = int(t.get("lots") or 0)
+        rec_shares = int(it.get("recommend_sell_shares") or held_shares)
+        part = (action == "SELL_HALF" or 0 < rec_shares < held_shares)
+        shares = max(rec_shares, _lot(str(t.get("code"))) if part else held_shares)
+        shares = min(shares, held_shares)
+        pnl = _close_leg(t, day, px, shares, how, action)
+        t["exit_px"] = round(px, 3)
+        t["exit_rule"] = "%s:%s" % (SELL_RULE, action)
+        t["exit_how"] = how
+        t["signal_px"] = round(float(it.get("price") or 0), 3)
+        t["day_high"] = s.get("high")
+        t["day_low"] = s.get("low")
+        t["day_last"] = s.get("last")
+        last = float(s.get("last") or 0)
+        t["close_pct"] = round((last - px) / px * 100, 2) if (last > 0 and px > 0) else 0.0
+        if part and shares < held_shares:
+            left_lots = max(0, held_lots - int(it.get("recommend_sell_lots") or 0))
+            t["shares"] = held_shares - shares
+            t["lots"] = left_lots
+            t["amount"] = round(float(t.get("px") or 0) * t["shares"], 2)
+            t["half_done"] = True
+            t["status"] = "open"
+            t["note_part"] = "已卖一半（策略价 %.2f，%s），剩余 %d 手等下一交易日策略出价" % (px, how, left_lots)
+        else:
+            t["status"] = "closed"
+            t["close_date"] = day
+            cost = float(t.get("px") or 0) * held_shares
+            t["pnl_pct"] = round(float(t.get("pnl") or 0) / cost * 100, 2) if cost > 0 else 0.0
+        n += 1
+        print(f"[shadow] 结算 {t['name']}({t['code']}) 策略价{it.get('price')} 成交{px}({how}) "
+              f"本笔盈亏{pnl:+.0f}")
+    book["trades"] = trades
+    book["updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    _js(BOOK, book)
+    return n
 
 
 # ---------------- 打分 ----------------
@@ -388,7 +504,7 @@ def scorecard(write: bool = True) -> str:
     lines.append(f"# 确认台质量打分 · 截至 {datetime.now().strftime('%Y-%m-%d %H:%M')}")
     lines.append("")
     if not trades:
-        lines.append("还没有已结算的样本（T+1 开盘价口径，需隔日才有数）。")
+        lines.append("还没有已结算的样本（按策略卖价结算，需等策略给出卖点）。")
         return "\n".join(lines)
     tot_pnl = sum(float(t.get("pnl") or 0) for t in trades)
     wins = [t for t in trades if float(t.get("pnl") or 0) > 0]
@@ -432,6 +548,15 @@ def daily(day: str | None = None) -> dict:
     a = collect(day)
     b = backfill(day)
     s = sync(day)
+    # 兜底：09:32 那轮没跑到（进程重启/未启动）→ 收盘后按当日开盘价补出一张卖点单，
+    # 否则这批持仓永远等不到策略价、永远不结算。
+    try:
+        pend = [t for t in (_jd(BOOK, {}) or {}).get("trades") or []
+                if t.get("status") == "open" and (t.get("open_date") or "") < day]
+        if pend and not _sell_plan_path(day).exists():
+            plan_sell(day)
+    except Exception as e:
+        print(f"[shadow] 补出卖点单失败: {type(e).__name__}: {e}")
     n = settle(day)
     scorecard()
     return {"collect": a, "backfill": b, "sync": s, "settle": n}
@@ -445,6 +570,8 @@ if __name__ == "__main__":
         print(sync())
     elif "--settle" in sys.argv:
         print(settle())
+    elif "--settle-force" in sys.argv:
+        print(settle(force=True))
     elif "--card" in sys.argv:
         print(scorecard())
     else:

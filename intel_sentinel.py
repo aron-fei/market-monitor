@@ -64,7 +64,10 @@ CONFIRM_MAX_PER_TICK = 3    # 单轮最多出 3 单，按强度排序，其余�
 CONFIRM_MAX_PER_DAY = 8     # 单日新增上限：8 单 × 3 万 ≈ 24 万，卡在 50 万现金的可执行范围内
 # ---- 竞价一字/准一字 → 涨停价排队单（2026-12-14 用户口径：一字要提示+出单，他要排队打） ----
 SEAL_PCT = 9.5              # 视为已封板的涨幅门槛（8% 高开冲板的烂板不算）
-SEAL_MAX_PER_DAY = 3        # 排队单一天最多 3 张（一字通常买不到，只排队；不占加速单额度）
+SEAL_MAX_PER_DAY = 4        # 盘中滚动封板额度（2026-12-16：原来 3 张被竞价一轮全用光）
+SEAL_AUCTION_MAX = 2        # 竞价一字单独额度：一字买不到只排队，且必须快照回填
+SEAL_MIN_THICK = 0.8        # 封单占流通 <0.8% 不出排队单（大流通盘薄封 = 挂着排队接货）
+SEAL_WINDOW = (565, 870)    # 09:25–14:30 每 30s 滚一轮（原：09:25–09:45 一天只一次）
 SUB_PER_SEAL = 2            # 每只一字/封板票派生几只同题材「替代观察」
 SUB_MIN_AMT = 1.0           # 替代票成交额下限（亿）：没量的接不住主线
 SUB_MIN_VR = 1.5            # 替代票量比下限
@@ -78,6 +81,14 @@ SUB_THEME_NOISE = ("新高", "新低", "市净率", "市盈率", "破净", "次�
                    "AH股", "B股", "ST板块", "央国企改革", "西部大开发", "国企改革",
                    "注册制", "同花顺", "东方财富")
 CONFIRM_CASH_PCT = 0.20     # 单票占可用现金比例
+# ---- 追高保护（2026-12-16）：出单即顶的根因是"瞬时斜率选股" ----
+CHASE_CHG5 = 4.0            # 5 分钟已涨超 4% 视为追高
+CHASE_GIVEBACK = 1.5        # 距当日最高回落超 1.5% 就不出单（冲高回落的票不接）
+# ---- 题材地位闸：加速单只在"真共振 + 题材前排"里出 ----
+THEME_MIN_ZT = 3            # 题材今日涨停 ≥3 家
+THEME_TOP_N = 3             # 且本票在题材内涨幅前 3
+# ---- 复盘闸门（读 reports/trade_gate_current.json） ----
+GATE_FILE = REPORTS_DIR / "trade_gate_current.json"
 
 # ---------------- 消息分级 ----------------
 _L3_KW = ("国务院", "国常会", "中央", "政治局", "总书记", "主席", "总理", "印发", "出台",
@@ -341,7 +352,8 @@ class IntelSentinel:
         self._clues = []        # 题材线索
         self._watch = []        # 关注池
         self._signals = []      # 今日加速信号
-        self._fired = {}        # code -> 今日已出单时间
+        self._fired = {}        # code -> 今日已出单时间（加速通道）
+        self._sealed_codes = {}  # code -> {ts, one_word} 今日已出排队单的封板票
         self._seen = set()      # 已处理条目 id
         self._src_state = {}    # 源 -> {ok, err, at, n, sec}
         self._src_down = {}     # 源 -> 冷却截止时间戳（超时后跳过，避免僵尸线程）
@@ -364,6 +376,7 @@ class IntelSentinel:
                 if d.get("date") == today:
                     self._signals = d.get("signals") or []
                     self._fired = d.get("fired") or {}
+                    self._sealed_codes = d.get("sealed_codes") or {}
                 self._seen = set(d.get("seen") or [])
                 self._items = d.get("items") or []
                 self._clues = d.get("clues") or []
@@ -383,6 +396,7 @@ class IntelSentinel:
                     "watch": self._watch,
                     "signals": self._signals[-80:],
                     "fired": self._fired,
+                    "sealed_codes": self._sealed_codes,
                     "src_state": self._src_state,
                     "seen": list(self._seen)[-1500:],
                 }
@@ -664,6 +678,44 @@ class IntelSentinel:
         if not cands:
             return
         cands.sort(key=lambda x: -x[0])
+        # 追高保护 + 题材地位闸（2026-12-16）：加速信号本身就是瞬时斜率，
+        # 不加这两道闸，出单价就贴在当日最高点，成交即被套（今天 8 单 6 跌）。
+        ti_live = theme_index.instance()
+        # 索引整体为空（首次启动还没拉完概念成分）时不能把加速通道全掐死——
+        # 那是"判定不了"，不是"判定不合格"，放行并打日志，等索引就绪后自动生效。
+        try:
+            idx_ready = bool(getattr(ti_live, "_by_code", None))
+        except Exception:
+            idx_ready = False
+        if not idx_ready:
+            print("[intel] 题材索引为空，本轮跳过题材地位闸（只做追高保护）")
+        kept = []
+        for c in cands:
+            score, code, w, r, pct, px, vr, sp1, chg5, why = c
+            nm = w.get("name") or code
+            ok, wy = chase_guard(chg5, px, r.get("high"))
+            if not ok:
+                print(f"[intel] 按住 {nm}：{wy}")
+                continue
+            if idx_ready:
+                ok2, wy2, _n, _r = theme_rank_gate(code, rows, ti_live)
+                if not ok2:
+                    print(f"[intel] 按住 {nm}：{wy2}")
+                    continue
+            else:
+                wy2 = "题材闸跳过（索引未就绪）"
+            kept.append((score, code, w, r, pct, px, vr, sp1, chg5, f"{why}·{wy2}"))
+        cands = kept
+        if not cands:
+            return
+        # 复盘闸门（D 项）：加速单是"新开仓"性质，hard_block 一律停。
+        # 封板排队单只读"高度/退潮"并降级成手动确认（见 sealed_tick）。
+        gate = load_gate()
+        if gate.get("hard_block"):
+            print(f"[intel] 加速单全部停：复盘闸门 {gate.get('stage')} · hard_block"
+                  f"（{gate.get('review_date')} 复盘，命中 "
+                  f"{'/'.join(str(c[2].get('name') or c[1]) for c in cands[:6])}）")
+            return
         room = CONFIRM_MAX_PER_DAY - _today_confirm_count()
         quota = 0 if (warmup or room <= 0) else min(CONFIRM_MAX_PER_TICK, room)
         if quota <= 0:
@@ -722,13 +774,17 @@ class IntelSentinel:
         """
         now = datetime.now()
         today = now.strftime("%Y-%m-%d")
-        if getattr(self, "_sealed_day", "") == today and not force:
-            return
         hm = now.hour * 60 + now.minute
-        if not force and not (565 <= hm <= 585):      # 09:25–09:45
+        # 2026-12-16 重构：原来是「一天只跑一次 + 09:25–09:45 窗口」，
+        # 09:25:15 那一轮把 3 张额度全给了竞价一字（其中两只换手/量比全 0 是脏快照），
+        # 09:30–09:52 真正封板的 7 只（含当天唯一 2 板龙头）全天没有第二次机会。
+        # 现在 09:30–14:30 每 30s 滚一轮，谁新封就出谁的排队单。
+        if not force and not (SEAL_WINDOW[0] <= hm <= SEAL_WINDOW[1]):
             return
         if md is None:
             return
+        with self._lock:
+            already = dict(self._sealed_codes)
         rows = {}
         try:
             with md.lock:
@@ -803,11 +859,8 @@ class IntelSentinel:
             print(f"[intel] 指令台结论读取失败: {type(e).__name__}: {e}")
         if not sealed:
             if stale:
-                # 不锁 _sealed_day：下一轮拿到回填后的数据再出单，别把空壳当结论
+                # 快照未回填的这轮什么也不记，下一轮拿到真数据再判（别把空壳当结论）
                 print(f"[intel] 封板扫描：{stale} 只封板但换手/量比全 0（快照未回填），本轮不出单，下一轮再扫")
-                return
-            self._sealed_day = today
-            print("[intel] 封板扫描：当前无封板票")
             return
         # 2026-12-15 用户口径：所有策略的落盘点都是确认台 —— 昨日复盘选出的封单 TOP10，
         # 今早若判「强晋级/可晋级/有分歧」，在排队单里必须压过当日随机封板的票。
@@ -816,7 +869,30 @@ class IntelSentinel:
             return {"strong": 3, "good": 2, "mid": 1}.get(str(r.get("level") or ""), 0)
 
         sealed.sort(key=lambda x: (-_review_rank(x), not x["one_word"], -x["thick"]))
-        top = sealed[:SEAL_MAX_PER_DAY]
+        # 额度和去重都在这里收口：每票每天只出一张，竞价一字与盘中封板分开算额度
+        n_auc = sum(1 for v in already.values() if v.get("one_word"))
+        n_intra = len(already) - n_auc
+        room = {"auction": max(0, SEAL_AUCTION_MAX - n_auc),
+                "intra": max(0, SEAL_MAX_PER_DAY - n_intra)}
+        top, thin_skip = [], []
+        for z in sealed:
+            if z["code"] in already:
+                continue
+            if z["thick"] and z["thick"] < SEAL_MIN_THICK:
+                thin_skip.append(f"{z['name']}{z['thick']}%")
+                continue
+            key = "auction" if z["one_word"] else "intra"
+            if room[key] <= 0:
+                continue
+            room[key] -= 1
+            top.append(z)
+            if room["auction"] <= 0 and room["intra"] <= 0:
+                break
+        if thin_skip:
+            print(f"[intel] 封板扫描：封单偏薄不出排队单 "
+                  f"{SEAL_MIN_THICK}% → " + "、".join(thin_skip[:8]))
+        if not top:
+            return
         ti = theme_index.instance()
         with self._lock:
             have = {w["code"] for w in self._watch}
@@ -869,13 +945,19 @@ class IntelSentinel:
                            else f"【指令台·{_pvd}{_pv.get('score')}】")
             else:
                 _pv_tag = ""
-            why = f"{_rv_tag}{_pv_tag}{tag}·涨停价排队·封单{x['thick']}%·换手{x['turnover']}%"
+            # 复盘闸门（D 项）：封板排队单不读仓位闸门（那是"已开仓怎么管"的事），
+            # 但退潮段 + hard_block 必须降级成"提示 + 手动确认"，不再默认给手数。
+            _gate = load_gate()
+            _gate_block = bool(_gate.get("hard_block"))
+            _gate_tag = (f"【闸门·{_gate.get('stage')}·手动确认】" if _gate_block else "")
+            why = (f"{_gate_tag}{_rv_tag}{_pv_tag}{tag}·涨停价排队"
+                   f"·封单{x['thick']}%·换手{x['turnover']}%")
             if got:
                 why += f"·打不进则买替代：{'/'.join(got)}"
             items, err = build_confirm_items(
                 code=x["code"], name=x["name"], price=x["zt"], theme=theme,
                 why=why, source=tag, limit_up=True,
-                lots=(0 if _no_buy else None))
+                lots=(0 if (_no_buy or _gate_block) else None))
             if err:
                 print(f"[intel] 排队单失败 {x['code']}: {err}")
             else:
@@ -897,7 +979,10 @@ class IntelSentinel:
             add = [w for w in new_watch if w["code"] not in cur_codes]
             self._watch = (add + cur)[:WATCH_MAX]
             self._signals.extend(new_signals)
-        self._sealed_day = today
+        with self._lock:
+            for x in top:
+                self._sealed_codes[x["code"]] = {
+                    "ts": now.strftime("%H:%M:%S"), "one_word": bool(x["one_word"])}
         self._save()
         try:
             out = DATA_DIR / f"sealed_{now.strftime('%Y%m%d')}.json"
@@ -1031,6 +1116,14 @@ class IntelSentinel:
                 try:
                     import zt_events
                     zt_events.step(md)
+                    # 分时反查（2026-12-16 E 项）：每 5 分钟给「今天封过、事件流零炸板」的票
+                    # 拉一次分时，把采样漏掉的破板段补进事件流（每轮最多 6 只，滚着查完）
+                    _hm2 = datetime.now().hour * 100 + datetime.now().minute
+                    if (930 <= _hm2 <= 1455 and _hm2 % 5 == 0
+                            and time.time() - getattr(self, "_recon_at", 0.0)
+                            >= zt_events.RECONCILE_EVERY):
+                        self._recon_at = time.time()
+                        zt_events.reconcile(md)
                 except Exception as e:
                     print(f"[zt] 事件流异常: {type(e).__name__}: {e}")
                 # 影子账本（2026-12-15）：确认台弹过的单一律记账，按 50 万虚拟成交。
@@ -1058,6 +1151,83 @@ class IntelSentinel:
 
 
 # ==================== 纯函数（可单测） ====================
+def chase_guard(chg5, price, high):
+    """追高保护：5 分钟已经涨很多、又刚从当日高点掉下来 → 不出单。
+
+    2026-12-16 复盘：09:36–09:43 弹出的 8 只里 6 只当天转跌（双杰电气 7.86→7.48、
+    长盈精密 29.17→27.73），两只出单价距当日最高只差 0.2%–0.3%——系统专挑
+    "刚冲完那一下"出单，成交后只剩回落。加速信号本来就是瞬时斜率，必须补这道闸。
+    """
+    try:
+        chg5 = float(chg5 or 0)
+        price = float(price or 0)
+        high = float(high or 0)
+    except (TypeError, ValueError):
+        return True, ""
+    if price <= 0 or high <= 0:
+        return True, ""
+    giveback = (high - price) / high * 100
+    if chg5 >= CHASE_CHG5 and giveback >= CHASE_GIVEBACK:
+        return False, f"追高回落：5 分钟 +{chg5:.1f}%，距当日高点 -{giveback:.1f}%"
+    return True, ""
+
+
+def theme_rank_gate(code, rows, ti, min_zt=THEME_MIN_ZT, top_n=THEME_TOP_N):
+    """题材地位闸：只在「题材今日涨停 ≥3 家」且「本票在题材内涨幅前 3」时放行。
+
+    为什么必须加：7 只涨停里 7 只都不在关注池，池子靠"消息线索→题材→个股"派生，
+    而加速通道专收没涨起来的票——低位票 + 资金脉冲 = 出单即顶。涨停断链的根在这里。
+    """
+    try:
+        themes = [t for t in (ti.themes_for(code) or []) if ti.kind_of(t) != "行业"]
+    except Exception as e:
+        return False, f"题材索引不可用（{type(e).__name__}）", 0, 0
+    if not themes:
+        return False, "无概念题材归属", 0, 0
+    best = (False, f"题材不强（无 ≥{min_zt} 家涨停的题材）", 0, 0)
+    for t in themes:
+        members = []
+        for c, _nm in (ti.codes_for(t) or []):
+            r = rows.get(c)
+            if r:
+                members.append((float(r.get("pct") or 0), c))
+        n_zt = sum(1 for p, _ in members if p >= SEAL_PCT)
+        if n_zt < min_zt:
+            continue
+        members.sort(key=lambda x: -x[0])
+        rank = next((i + 1 for i, (_p, c) in enumerate(members) if c == code), 99)
+        if rank <= top_n:
+            return True, f"{t} {n_zt} 家涨停·题材内第 {rank}", n_zt, rank
+        best = (False, f"{t} 虽 {n_zt} 家涨停，但本票题材内第 {rank}", n_zt, rank)
+    return best
+
+
+def load_gate(path=None):
+    """读昨日复盘闸门（reports/trade_gate_current.json）。
+
+    返回 {} 表示"没有闸门/读不到"——一律按放行处理，绝不因为文件缺失停掉整条通道。
+    2026-12-16 的断链是：闸门只挂在 market_scheduler 的候选定稿点，
+    intel 的加速单和封板排队单完全不经过它，于是确认台上半截写"禁止开新仓"、
+    下半截照弹 8 张买入单。
+    """
+    p = Path(path or GATE_FILE)
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    sig = d.get("stage_signals") or {}
+    return {
+        "stage": d.get("stage") or "",
+        "hard_block": bool(d.get("hard_block")),
+        "mode": d.get("mode") or "",
+        "max_board_days": int(d.get("max_board_days") or 0),
+        "position_cap_pct": d.get("position_cap_pct"),
+        "review_date": d.get("source_review_date") or "",
+        "signals": sig,
+        "generated_at": d.get("generated_at") or "",
+    }
+
+
 def pick_candidates(theme, rows, ti, limit=5):
     """题材 + 全A快照 → [(code, name, price, pct, why)]。无快照时退化为索引前 N 只。"""
     codes = ti.codes_for(theme)

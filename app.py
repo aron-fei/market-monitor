@@ -2837,12 +2837,48 @@ def _read_pending(kind):
     return None
 
 
+def _mark_pending_weak(buy):
+    """出单后跌破出单价 2% → 标「已走弱」（2026-12-16 C 项）。
+
+    为什么要在确认台标：09:36–09:43 弹出的 8 单弹出后全部走弱（双杰电气 -4.96%、
+    长盈精密 -3.14%），但确认台上那 8 行一直是"建议价 7.86"的样子，看不出已经跌破。
+    用户点「买入」那一刻，其实是在买一张已经失效的单。
+    """
+    if not buy:
+        return buy
+    px_map = {}
+    try:
+        with md.lock:
+            for r in list(getattr(md, "full_rows", []) or []):
+                px_map[str(r.get("code"))] = float(r.get("price") or 0)
+    except Exception as e:
+        print(f"[confirm] 走弱判定取价失败，跳过标记: {type(e).__name__}: {e}")
+        return buy
+    if not px_map:
+        return buy
+    weak = 0
+    for it in buy.get("items") or []:
+        code = str(it.get("symbol") or "").split(".")[0]
+        ref = float(it.get("suggest_price") or 0)
+        now = px_map.get(code) or 0.0
+        if ref <= 0 or now <= 0:
+            continue
+        it["now_price"] = round(now, 2)
+        it["now_pct"] = round((now / ref - 1) * 100, 2)
+        if now <= ref * 0.98:
+            it["weak"] = True
+            weak += 1
+    if weak:
+        buy["weak_count"] = weak
+    return buy
+
+
 @app.route("/api/confirm/pending")
 def api_confirm_pending():
     """返回今日待处理确认单：{buy: {...}|null, sell: {...}|null, cash: {...}}。
     为兼容可能被内置浏览器缓存的旧前端，存在买入单时同时把其字段平铺到顶层。"""
     try:
-        buy = _read_pending("buy")
+        buy = _mark_pending_weak(_read_pending("buy"))
         sell = _read_pending("sell")
         payload = {
             "buy": buy,

@@ -514,6 +514,10 @@ class MarketData:
                     "fund_yi": round(float(r["封板资金"]) / 1e8, 2),
                     "mv_yi": round(float(r["流通市值"]) / 1e8, 2),
                     "turnover": round(float(r["换手率"]), 2),
+                    # 2026-12-16：指令台的「打板价 / 止损 / 仓位」三项一直是空，
+                    # 根因就是这一行没有价格——pulse 拿 收盘价*(1+涨跌幅) 永远算出 None。
+                    # 东财涨停池本来就带「最新价」（=当日涨停价），直接透传。
+                    "price": round(float(r["最新价"]), 2) if r.get("最新价") is not None else None,
                 })
         except Exception as e:
             self._err("涨停池", e)

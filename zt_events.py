@@ -308,3 +308,116 @@ def step(md, force: bool = False) -> dict:
             print(f"[zt] {e['ts']} {flag} {e['name']} {e['kind']} "
                   f"{e['score']}分 {e['verdict']}（第{e['attempt']}次）{e['why']}")
     return {"events": new, "n": len(events), "asof": now.strftime("%H:%M:%S")}
+
+
+# ==================== 分时反查：事件流漏记的炸板（2026-12-16 E 项） ====================
+RECONCILE_EVERY = 300      # 每 5 分钟反查一轮
+RECONCILE_MAX = 6          # 每轮最多拉 6 只分时（控制外网请求，滚着查完）
+RECONCILE_MIN_POINTS = 2   # 分时连续 ≥2 分钟落在涨停价下方才算真破板（1 分钟可能是整点抖动）
+
+
+def _limit_pct(code):
+    c = str(code)
+    if c.startswith(("300", "301", "688", "689")):
+        return 0.20
+    if c.startswith(("8", "4", "92")):
+        return 0.30
+    return 0.10
+
+
+def reconcile(md, day=None, data_dir=None, limit=RECONCILE_MAX, timeline_mod=None):
+    """用当日分时反查「事件流没记到」的炸板，补写 reopen/reseal。
+
+    为什么需要：事件流靠 30s 快照采样，一跳没扫到就整段丢失——当天 43 段破板里
+    15 段只有 30–31 秒，正好卡在采样间隔上；兆威机电 10:12–11:16 破了 64 分钟
+    事件流也只留了一条 first_seal。分时是逐分钟的全量记录，可以当"事后复核"。
+    只补「今天封着、事件流里一次 reopen 都没有」的票，避免和事件流重复计数。
+    返回本轮补记的炸板次数。
+    """
+    if timeline_mod is None:
+        try:
+            import timeline as timeline_mod
+        except Exception as e:
+            print(f"[zt] 分时模块不可用，跳过反查: {type(e).__name__}: {e}")
+            return 0
+    day = day or datetime.now().strftime("%Y-%m-%d")
+    snap = {}
+    try:
+        snap = md.snapshot() or {}
+    except Exception as e:
+        print(f"[zt] 反查取快照失败: {type(e).__name__}: {e}")
+        return 0
+    zt = snap.get("zt_pool_all") or snap.get("zt_pool") or []
+    if not zt:
+        return 0
+    old_paths = _paths
+    fsm_p, ev_p = old_paths(day)
+    if data_dir:
+        fsm_p = Path(data_dir) / f"zt_fsm_{day}.json"
+        ev_p = Path(data_dir) / f"zt_events_{day}.json"
+    ev = _jd(ev_p, {"day": day, "events": []})
+    events = list(ev.get("events") or [])
+    already = {str(e.get("code")) for e in events if e.get("kind") == "reopen"}
+    todo = [r for r in zt if str(r.get("code")) not in already][:limit]
+    if not todo:
+        return 0
+    added_events, n_break = [], 0
+    for r in todo:
+        code = str(r.get("code") or "")
+        if not code:
+            continue
+        try:
+            tl = timeline_mod.build(code)
+        except Exception:
+            continue
+        prev = _f(tl.get("prev_close"))
+        pts = tl.get("points") or []
+        if prev <= 0 or len(pts) < 3:
+            continue
+        ztp = round(prev * (1 + _limit_pct(code)), 2)
+        # 逐分钟找「连续落在涨停价下方」的段
+        seg_start, seg_n, breaks = None, 0, []
+        for t, px, _avg in pts:
+            below = px < ztp - 0.005
+            if below:
+                if seg_start is None:
+                    seg_start, seg_n = t, 0
+                seg_n += 1
+            elif seg_start is not None:
+                if seg_n >= RECONCILE_MIN_POINTS:
+                    breaks.append((seg_start, t))
+                seg_start, seg_n = None, 0
+        if seg_start is not None and seg_n >= RECONCILE_MIN_POINTS:
+            breaks.append((seg_start, pts[-1][0]))
+        if not breaks:
+            continue
+        for t0, t1 in breaks:
+            added_events.append({"code": code, "name": r.get("name") or "",
+                                 "kind": "reopen", "ts": _norm_ts(t0), "price": ztp,
+                                 "src": "reconcile"})
+            added_events.append({"code": code, "name": r.get("name") or "",
+                                 "kind": "reseal", "ts": _norm_ts(t1), "price": ztp,
+                                 "src": "reconcile"})
+            n_break += 1
+    if not added_events:
+        return 0
+    events.extend(added_events)
+    ev["events"] = events[-EVENTS_KEEP * 2:]
+    ev["day"] = day
+    try:
+        ev_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = ev_p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(ev, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(ev_p)
+    except Exception as e:
+        print(f"[zt] 反查事件写入失败: {type(e).__name__}: {e}")
+        return 0
+    print(f"[zt] 分时反查补记 {n_break} 次炸板："
+          + "、".join(sorted({e["name"] for e in added_events}))[:120])
+    return n_break
+
+
+def _norm_ts(t):
+    """'0931' / '931' / '09:31' → '09:31:00'。"""
+    s = "".join(ch for ch in str(t or "") if ch.isdigit()).zfill(4)[:4]
+    return f"{s[:2]}:{s[2:4]}:00"

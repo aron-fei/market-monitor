@@ -122,15 +122,22 @@ class TestSignals:
 
 
 class TestPrices:
-    def test_trigger_and_stop(self):
-        out = pulse.build(_snap(_zt(price=10.0)), [])
-        it = out["items"][0]
-        assert it["trigger_price"] == 11.0
-        assert it["stop_price"] == 10.23
+    """涨停池的 price 就是当日涨停价（东财「最新价」），不能再乘一次涨幅。
 
-    def test_star_market_20pct(self):
-        out = pulse.build(_snap(_zt(code="688001", price=10.0)), [])
-        assert out["items"][0]["trigger_price"] == 12.0
+    2026-12-16 之前这一行算的是 收盘价*(1+涨跌幅)，涨停池行没有 price 字段，
+    于是 34 只票的打板价/止损/仓位全是 None，界面三项空白，我只好手写报价，
+    结果把国光电器的跌停价 9.11 当涨停价报给了用户。
+    """
+
+    def test_trigger_uses_board_price_directly(self):
+        out = pulse.build(_snap(_zt(price=11.13)), [])
+        it = out["items"][0]
+        assert it["trigger_price"] == 11.13
+        assert it["stop_price"] == 10.35          # 涨停价 x (1-7%)
+
+    def test_no_price_no_trigger(self):
+        out = pulse.build(_snap(_zt(price=None)), [])
+        assert out["items"][0]["trigger_price"] is None
 
     def test_seat_attribution_in_reason(self):
         out = pulse.build(_snap(_zt()), [],
@@ -259,3 +266,37 @@ class TestBoardScan:
         g = [_theme("电力", ["000001", "000002", "000003"], count=4)]
         rows = pulse.board_scan(g, prev_map={}, prev_date=None)
         assert rows[0]["state"] == "基准缺失"
+
+
+class TestThickness:
+    """封单"厚不厚"必须单列一维：2026-12-16 广宇 49.4 被判放弃、电科 78 可打，排序反了。"""
+
+    def test_thick_small_cap_beats_thin_big_cap(self):
+        rows = [
+            {"code": "002133", "name": "广宇集团", "lianban": 2, "zb_times": 0,
+             "price": 2.77, "first_time": "093000", "industry": "房地产开发",
+             "fund_yi": 2.47, "amount_yi": 1.23, "mv_yi": 21.0},
+            {"code": "600877", "name": "电科芯片", "lianban": 2, "zb_times": 0,
+             "price": 12.45, "first_time": "095114", "industry": "半导体",
+             "fund_yi": 0.95, "amount_yi": 8.23, "mv_yi": 147.0},
+        ]
+        out = pulse.build({"zt_pool_all": rows}, [])
+        by = {x["code"]: x for x in out["items"]}
+        assert by["002133"]["score"] > by["600877"]["score"]
+        assert by["600877"]["verdict"] != "可打"          # 封单 0.64% → 薄封
+        assert "封单偏薄" in by["600877"]["reason"]
+
+    def test_first_seal_thin_flow_blocked(self):
+        """首封封单占流通 <1% 不给可打（F 项）。"""
+        row = {"code": "600000", "name": "薄封票", "lianban": 1, "zb_times": 0,
+               "price": 11.0, "first_time": "093000", "industry": "半导体",
+               "fund_yi": 0.5, "amount_yi": 0.6, "mv_yi": 120.0}
+        out = pulse.build({"zt_pool_all": [row]},
+                          [{"name": "测试题材", "kind": "concept", "count": 6,
+                            "max_lianban": 1, "lead": "薄封票", "zdf": 3.0,
+                            "up_count": 9, "down_count": 1,
+                            "stocks": [{"code": "600000", "lianban": 1,
+                                        "first_time": "093000"}]}])
+        it = out["items"][0]
+        assert it["verdict"] in ("观察", "放弃")
+        assert "封单偏薄" in it["reason"]

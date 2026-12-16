@@ -30,9 +30,16 @@ from pathlib import Path
 # 决策阈值（集中一处，方便按回测调参）
 EARLY_SEAL = "103000"          # 首封不晚于 10:30 才算早封
 TOP_BOARD_SKIP = 5             # 5 板及以上不再给"可打"
-SCORE_BUY = 70
+SCORE_BUY = 65                 # 2026-12-16 重排权重后同步下调（原 70）
 SCORE_WATCH = 52
 MIN_THEME_ZT = 3               # 题材内至少 3 家涨停才算共振
+# 打分权重（2026-12-16 重排，见 build() 里的复盘注释）
+W_THICK = 20                   # 封单占流通市值 —— 新增维度
+W_SEAL = 30                    # 封板质量（早封 + 干净）
+W_THEME = 25                   # 题材共振家数（原 35，权重过大被今天三只票证伪）
+W_ROLE = 15                    # 题材内地位
+W_NEWS = 10                    # 消息催化
+SEAL_FLOW_MIN = 1.0            # 封单占流通 ≥1% 才算封得住；首封与回封同一口径
 MIN_BREAK_SEC = 45             # 破板持续 ≥45s 才算一次真炸板（剔掉单跳抖动）
 MAX_ZB_ABANDON = 3             # 炸板 ≥3 次还在板上 = 反复破板，直接放弃（不再标"等回封"）
 
@@ -89,20 +96,47 @@ def _pick_main_theme(themes):
     return (real or themes)[0]
 
 
+def _seal_thickness(s):
+    """封单相对厚度 0~1 + 占流通百分比，两个口径一起给。
+
+    为什么要两个：封成比（封单/成交）说明"今天这板扛没扛住换手"，占流通比说明
+    "这个封单在流通盘里到底算不算钱"。国光电器封成 101% 但流通 63 亿、封单只占
+    4.9%；广宇集团流通 21 亿、封单占 11.6% —— 后者才是真的买不到。
+    只用一个口径，薄票会靠"今日成交小"刷出漂亮的封成比（如某只成交 0.4 亿的票
+    封成 361%，但只占流通 3.7%）。
+    """
+    fund = _f(s.get("fund_yi"))
+    amt = _f(s.get("amount_yi"))
+    mv = _f(s.get("mv_yi"))
+    if fund <= 0:
+        return 0.0, 0.0, 0.0
+    by_amt = fund / amt if amt > 0 else 0.0
+    by_mv = fund / mv * 100 if mv > 0 else 0.0
+    a = 1.0 if by_amt >= 0.30 else (0.7 if by_amt >= 0.15 else (0.4 if by_amt >= 0.06 else 0.15))
+    if mv > 0:
+        m = 1.0 if by_mv >= 8 else (0.85 if by_mv >= 5 else (0.65 if by_mv >= 3
+                                   else (0.4 if by_mv >= 1.5 else 0.15)))
+    else:
+        m = a          # 没有流通市值时只能拿封成比兜底
+    return round(0.6 * m + 0.4 * a, 3), round(by_mv, 2), round(by_amt * 100, 0)
+
+
 def _seal_quality(s, lb):
-    """封板质量 0~1：越早封、封单越厚、越没炸过，越高。"""
+    """封板质量 0~1：只看"封得多早 + 炸没炸过"。
+
+    封单厚度已经单列一维（_seal_thickness），这里再算一次就是重复加权——
+    原式把"封成比"塞进这里，等于厚度被算了 1.3 遍，而占流通比一遍都没有。
+    """
     ft = _mmss(s.get("first_time"))
     early = 1.0 if ft and ft <= "100000" else (0.7 if ft and ft <= "113000" else 0.35)
     fund = _f(s.get("fund_yi"))
     amt = _f(s.get("amount_yi"))
-    thick = 0.0
-    if amt > 0 and fund > 0:
-        ratio = fund / amt
-        thick = 1.0 if ratio >= 0.30 else (0.7 if ratio >= 0.15 else (0.4 if ratio >= 0.06 else 0.15))
     zb = int(_f(s.get("zb_times")))
     clean = 1.0 if zb == 0 else (0.5 if zb == 1 else 0.2)
-    return round(0.45 * early + 0.30 * thick + 0.25 * clean, 3), {
-        "early": early, "thick": round(thick, 2), "clean": clean,
+    thick, by_mv, by_amt = _seal_thickness(s)
+    return round(0.6 * early + 0.4 * clean, 3), {
+        "early": early, "clean": clean, "thick": thick,
+        "thick_pct": by_mv, "seal_amt_pct": by_amt,
         "fund_yi": round(fund, 2), "amt_yi": round(amt, 2), "zb_times": zb}
 
 
@@ -318,10 +352,17 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
         net_yi = _f(seat.get("net_yi"))
         seat_read = str(seat.get("read") or "")
 
-        # ---- 打分：题材 35 / 消息 20 / 封板 25 / 板块地位 20 ----
+        # ---- 打分：封单厚度 20 / 封板质量 30 / 题材 25 / 地位 15 / 消息 10 ----
+        # 2026-12-16 盘中证伪：原式「题材35 + 消息20 + 封板25 + 地位20」，封单"厚不厚"
+        # 只藏在封板质量的封成比里，占流通比完全没进分。结果 广宇集团（封单占流通
+        # 11.6%、封成比 201%、零炸板、09:30 首封）只拿 49.4「放弃」，国光电器 53.8
+        # 「观察」，而封单已跌到 0.64% 的电科芯片 78「可打」——排序正好反了。
+        # 现在把封单占比单列一维（W_THICK），题材家数 35→25，地位 20→15。
         t_w = min(n_theme, 8) / 8.0
         n_w = min(news_n, 3) / 3.0
-        score = round(35 * t_w + 20 * n_w + 25 * q + 20 * role_w, 1)
+        score = round(W_THICK * qd["thick"] + W_SEAL * q + W_THEME * t_w
+                      + W_ROLE * role_w + W_NEWS * n_w, 1)
+        thin_seal = qd["thick_pct"] > 0 and qd["thick_pct"] < SEAL_FLOW_MIN
 
         # ---- 决策 ----
         ft = _mmss(s.get("first_time"))
@@ -335,7 +376,10 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
             verdict = "放弃"          # 反复破板：贴涨停价挂单等于接盘
         elif zb > 0:
             verdict = "回封" if sealed_now else "等回封"
-        elif score >= SCORE_BUY and lb <= 2 and ft and ft <= EARLY_SEAL:
+        elif score >= SCORE_BUY and lb <= 2 and ft and ft <= EARLY_SEAL and not thin_seal:
+            # 首封也查封单厚度（2026-12-16）：SEAL_FLOW_MIN 之前只在回封生效，
+            # 电科芯片封单只占流通 0.64%（1 亿挂 147 亿流通盘）照样判「可打」，
+            # 用户挂涨停价排队等于替人接货。
             verdict = "可打"
         elif score >= SCORE_WATCH:
             verdict = "观察"
@@ -354,6 +398,10 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
             bits.append(f"快讯 {news_n} 条" + (f"（{news_titles[0]}）" if news_titles else ""))
         if qd["fund_yi"]:
             bits.append(f"封单 {qd['fund_yi']:.2f}亿/成交 {qd['amt_yi']:.2f}亿")
+            if qd["thick_pct"]:
+                bits.append(f"占流通 {qd['thick_pct']:.2f}%")
+        if thin_seal and verdict != "可打":
+            bits.append("封单偏薄")
         bits.append(f"{_fmt_time(ft)}首封" + ("" if zb == 0 else f"炸{zb}次"))
         if zb == 0:
             bits.append("零炸板")
@@ -367,8 +415,10 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
         if net_yi:
             bits.append(f"昨龙虎榜净买 {net_yi:.2f}亿" + (f"（{seat_read[:16]}）" if seat_read else ""))
 
-        close = _f(s.get("price"))
-        trig = round(close * (1 + _limit_pct(code)), 2) if close else None
+        # 涨停池行里的 price 就是当日涨停价（东财「最新价」，票已封板），
+        # 不要再乘一次涨幅——那样 10 块的票会算出 12 块，等于把打板价报高两个板。
+        px = _f(s.get("price"))
+        trig = round(px, 2) if px else None
         items.append({
             "code": code, "name": name, "industry": s.get("industry"),
             "theme": tname, "theme_kind": theme_kind, "theme_zt": n_theme,

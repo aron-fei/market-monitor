@@ -8912,6 +8912,8 @@ function _tlBlock(it) {
 
 function _rowBuy(it, i) {
   const lim = it.is_limit_up ? '<span style="background:#cf222e;color:#fff;padding:1px 6px;border-radius:3px;font-size:10px;margin-left:6px">⚠ 已封涨停</span>' : '';
+  // 2026-12-16：出单后跌破建议价 2% 标红——这单已经失效，别照着旧价点买入
+  const weak = it.weak ? `<span style="background:#cf222e;color:#fff;padding:1px 6px;border-radius:3px;font-size:10px;margin-left:6px">📉 已走弱 ${it.now_pct}%（现价 ${it.now_price}）</span>` : '';
   const note = it.note ? `<div style="font-size:11.5px;color:#656d76;margin-top:6px;line-height:1.5">${esc(it.note)}</div>` : '';
   const sug = Number(it.suggest_lots || 0) || Math.floor(Number(it.suggest_shares || 0) / _lotSize(it.symbol));
   const px = Number(it.suggest_price || 0);
@@ -8931,7 +8933,7 @@ function _rowBuy(it, i) {
   return `<div data-row="b" data-done="${done ? 1 : 0}" data-ls="${_lotSize(it.symbol)}" style="border:1px solid ${done ? '#1a7f37' : '#d0d7de'};border-radius:10px;padding:12px;margin-bottom:8px;background:${done ? '#f6faf7' : '#fff'}">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px">
       <div style="flex:1;min-width:0">
-        <div style="font-weight:700;font-size:14px;color:#1f2328">${esc(it.name)} <span style="font-size:11px;color:#8c959f;font-weight:400">${esc(it.symbol)}</span>${lim}</div>
+        <div style="font-weight:700;font-size:14px;color:#1f2328">${esc(it.name)} <span style="font-size:11px;color:#8c959f;font-weight:400">${esc(it.symbol)}</span>${lim}${weak}</div>
         <div style="margin-top:6px;font-size:12px;color:#57606a">建议价 <b style="color:#0969da">${it.suggest_price}</b> · 建议 <b>${sug}</b> 手 · <span data-amt>约 ¥${fmt(amt,0)}</span></div>
         ${note}${st}
         ${_tlBlock(it)}

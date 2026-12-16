@@ -157,3 +157,63 @@ def test_counts_use_full_set_not_truncated_page():
     assert out["items_total"] == 14
     assert out["counts"]["回封"] == 2
     assert sum(out["counts"].values()) == 14
+
+
+# ---------------- 分时反查（E 项，2026-12-16） ----------------
+class _FakeMD:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def snapshot(self):
+        return {"zt_pool_all": self._rows}
+
+
+class _FakeTL:
+    """假分时模块：points 是 (时间, 价, 均价) 三元组。"""
+
+    def __init__(self, prev, points):
+        self._prev = prev
+        self._points = points
+
+    def build(self, code):
+        return {"prev_close": self._prev, "points": self._points}
+
+
+def test_reconcile_fills_missed_break(tmp_path):
+    """事件流一次 reopen 都没有、但分时在 10:12–10:16 一直低于涨停价 → 必须补记。"""
+    import zt_events
+    rows = [{"code": "003021", "name": "兆威机电"}]
+    pts = [["1000", 10.99, 10.5], ["1011", 10.99, 10.6], ["1012", 10.60, 10.6],
+           ["1013", 10.55, 10.6], ["1016", 10.71, 10.6], ["1017", 10.99, 10.7]]
+    n = zt_events.reconcile(_FakeMD(rows), day="2026-12-16", data_dir=str(tmp_path),
+                            timeline_mod=_FakeTL(10.0, pts))
+    assert n == 1
+    ev = json.loads((tmp_path / "zt_events_2026-12-16.json").read_text(encoding="utf-8"))
+    kinds = [e["kind"] for e in ev["events"]]
+    assert kinds.count("reopen") == 1 and kinds.count("reseal") == 1
+    assert ev["events"][0]["src"] == "reconcile"
+
+
+def test_reconcile_ignores_single_minute_dip(tmp_path):
+    """只掉一分钟（整点抖动/单跳）不算破板。"""
+    import zt_events
+    rows = [{"code": "002045", "name": "国光电器"}]
+    pts = [["1000", 11.13, 11.0], ["1011", 11.10, 11.0], ["1012", 11.13, 11.0]]
+    n = zt_events.reconcile(_FakeMD(rows), day="2026-12-16", data_dir=str(tmp_path),
+                            timeline_mod=_FakeTL(10.12, pts))
+    assert n == 0
+    assert not (tmp_path / "zt_events_2026-12-16.json").exists()
+
+
+def test_reconcile_skips_codes_already_having_break(tmp_path):
+    """事件流已经记过 reopen 的票不再重复补，避免双计数。"""
+    import zt_events
+    rows = [{"code": "003021", "name": "兆威机电"}]
+    (tmp_path / "zt_events_2026-12-16.json").write_text(json.dumps(
+        {"day": "2026-12-16", "events": [{"code": "003021", "kind": "reopen",
+                                          "ts": "10:12:00"}]}, ensure_ascii=False),
+        encoding="utf-8")
+    pts = [["1012", 10.5, 10.6], ["1013", 10.4, 10.6], ["1016", 10.99, 10.7]]
+    n = zt_events.reconcile(_FakeMD(rows), day="2026-12-16", data_dir=str(tmp_path),
+                            timeline_mod=_FakeTL(10.0, pts))
+    assert n == 0

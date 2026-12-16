@@ -608,3 +608,25 @@ launchd 用 `launchctl bootout` 卸了，plist 文件仍在 `~/Library/LaunchAge
 「通」标记人工维护，最终以券商实际可买为准（`stock_hk_ggt_components_em` 被东财断连，不能动态取）。
 
 前端：`#ovs-grid` 在消息条下方、指令台之上；轮询 美股 300s / 港股两卡 60s。
+
+## 判决与通道：第二批整改（2026-12-16 收盘后）
+
+上一节记的是诊断；这一节记的是**已经改到代码里**的口径。改完的必要条件是：
+`pytest tests -q` 全绿 + 重启工作台 + `/api/pulse` 线上输出核对。诊断细节见
+`docs/diagnosis-dispatch-20261216.md` 第 10 节。
+
+| 项 | 落在哪 | 口径（一句话） |
+|---|---|---|
+| 打板价 | `data_fetcher.fetch_pools` → `pulse.build` | 涨停池补 `price`；`trig` **直接取 price**（不再乘涨幅），`stop_price = trig×0.93` |
+| 打分 | `pulse.py` | `20 厚度 / 30 封板质量 / 25 题材 / 15 地位 / 10 消息`；`SCORE_BUY=65` |
+| 薄封闸 | `pulse._seal_thickness` | 封单占流通 < 1.0% 不给「可打」（电科芯片 0.64% 就是这么被拦的） |
+| 封板通道 | `intel_sentinel.sealed_tick` | 09:25–14:30 每 30s 滚动；盘中额度 4 / 竞价一字额度 2；每票每天一次；占流通 <0.8% 不出单 |
+| 追高保护 | `intel_sentinel.chase_guard` | 5 分钟涨 ≥4% 且距当日高点回落 ≥1.5% → 不出单 |
+| 题材地位闸 | `intel_sentinel.theme_rank_gate` | 题材内涨停 ≥3 家时只放行涨幅前 3，跟风不追 |
+| 闸门分级 | `intel_sentinel.load_gate` | `hard_block` → 加速单停、排队单 `lots=0` 且标题带【闸门·手动确认】 |
+| 确认台走弱 | `app._mark_pending_weak` + `_rowBuy` | 现价跌破建议价 2% → 行头红标「📉 已走弱 x%（现价 y）」 |
+| 炸板反查 | `zt_events.reconcile` | 每 5 分钟给「封着但事件流零炸板」的票拉分时，连续 ≥2 分钟破板才补记（`src=reconcile`） |
+
+**为什么打板价这一项必须先修**：它空着的时候，确认台上每张单的建议价都是我手写的；
+2026-12-16 我把国光电器的跌停价 9.11 当成了涨停价（实际 11.13）。价格字段是链式上游，
+空一格，下游的止损、仓位、复盘对账全部失真。

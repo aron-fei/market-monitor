@@ -176,6 +176,10 @@ class TestConfirmOrder:
     def tmp_reports(self, tmp_path, monkeypatch):
         monkeypatch.setattr(I, "REPORTS_DIR", tmp_path)
         monkeypatch.setattr(I, "STATE_FILE", tmp_path / "intel_state.json")
+        # 这两个用例考的是「额度/幂等」，题材地位闸与复盘闸门另有专门用例（TestGates）
+        monkeypatch.setattr(I, "theme_rank_gate",
+                            lambda *a, **k: (True, "测试放行", 3, 1))
+        monkeypatch.setattr(I, "load_gate", lambda *a, **k: {})
         self.dir = tmp_path
 
     def test_creates_file_with_confirm_schema(self):
@@ -239,6 +243,10 @@ class TestTick:
     def tmp_reports(self, tmp_path, monkeypatch):
         monkeypatch.setattr(I, "REPORTS_DIR", tmp_path)
         monkeypatch.setattr(I, "STATE_FILE", tmp_path / "intel_state.json")
+        # 这两个用例考的是「额度/幂等」，题材地位闸与复盘闸门另有专门用例（TestGates）
+        monkeypatch.setattr(I, "theme_rank_gate",
+                            lambda *a, **k: (True, "测试放行", 3, 1))
+        monkeypatch.setattr(I, "load_gate", lambda *a, **k: {})
         self.dir = tmp_path
 
     def _sentinel(self, watch):
@@ -384,3 +392,70 @@ class TestSealedTick:
         s = isd.IntelSentinel()
         s.sealed_tick(_SealMD(rows), force=True)
         assert sent == []
+
+
+# ---------------- 2026-12-16 新增三闸 ----------------
+class TestGates:
+    """追高保护 / 题材地位闸 / 复盘闸门——今天这三处失真都被实盘抓到过。"""
+
+    def test_chase_guard_blocks_spike_then_fade(self):
+        """5 分钟 +5%、从当日最高回落 2.9% → 不出单（双杰电气/长盈精密那种出单即顶）。"""
+        ok, why = I.chase_guard(5.0, 100.0, 103.0)
+        assert not ok and "追高回落" in why
+
+    def test_chase_guard_allows_steady_rise(self):
+        ok, _ = I.chase_guard(3.0, 103.0, 103.0)     # 涨幅没到 4%
+        assert ok
+        ok, _ = I.chase_guard(5.0, 102.9, 103.0)     # 涨幅够但没回落
+        assert ok
+
+    def test_theme_rank_gate_pass_and_block(self):
+        class _TI:
+            def themes_for(self, code):
+                return ["人形机器人"] if code in ("A", "B", "C", "D") else []
+
+            def kind_of(self, t):
+                return "概念"
+
+            def codes_for(self, t):
+                return [("A", "甲"), ("B", "乙"), ("C", "丙"), ("D", "丁"),
+                        ("E", "戊"), ("F", "己")]
+
+        rows = {"A": {"pct": 10.0}, "B": {"pct": 9.9}, "C": {"pct": 9.6},
+                "D": {"pct": 5.0}, "E": {"pct": 3.0}, "F": {"pct": 1.0}}
+        # 3 家涨停（A/B/C），B 在题材内第 2 → 放行
+        ok, why, n, rank = I.theme_rank_gate("B", rows, _TI())
+        assert ok and n == 3 and rank == 2 and "第 2" in why
+        # D 同样在这 3 家共振题材里，但涨幅第 4 → 拦下（跟风不追）
+        ok2, why2, n2, rank2 = I.theme_rank_gate("D", rows, _TI())
+        assert not ok2 and n2 == 3 and rank2 == 4 and "第 4" in why2
+
+    def test_theme_rank_gate_blocks_thin_theme(self):
+        class _TI:
+            def themes_for(self, code):
+                return ["孤票题材"]
+
+            def kind_of(self, t):
+                return "概念"
+
+            def codes_for(self, t):
+                return [("A", "甲"), ("B", "乙")]
+
+        rows = {"A": {"pct": 10.0}, "B": {"pct": 4.0}}
+        ok, why, n, _ = I.theme_rank_gate("B", rows, _TI())
+        assert not ok and n == 0 and "题材不强" in why
+
+    def test_load_gate_missing_file_is_open(self, tmp_path):
+        assert I.load_gate(tmp_path / "nope.json") == {}
+
+    def test_load_gate_reads_hard_block(self, tmp_path):
+        import json as _json
+        p = tmp_path / "gate.json"
+        p.write_text(_json.dumps({"stage": "退潮", "hard_block": True, "mode": "enforce",
+                                  "max_board_days": 2, "position_cap_pct": 10,
+                                  "source_review_date": "2026-12-15",
+                                  "generated_at": "2026-12-15 15:31:32",
+                                  "stage_signals": {"zt": 40, "dt": 31}}),
+                     encoding="utf-8")
+        g = I.load_gate(p)
+        assert g["hard_block"] and g["stage"] == "退潮" and g["max_board_days"] == 2

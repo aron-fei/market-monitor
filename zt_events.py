@@ -52,6 +52,14 @@ def _jd(p: Path, default):
         return default
 
 
+def _f(v, d=0.0):
+    try:
+        x = float(v)
+        return x if x == x else d
+    except (TypeError, ValueError):
+        return d
+
+
 def _paths(day: str):
     return (DATA_DIR / f"zt_fsm_{day}.json", DATA_DIR / f"zt_events_{day}.json")
 
@@ -147,6 +155,31 @@ def review(code: str, rows: dict, sealed: dict, pv: dict, auc: dict,
             score += 4
             notes.append("题材仍有3家以上涨停+4")
 
+    # ---- 天量换手闸（2026-12-16 实盘）----
+    # 成交额/流通市值 ≥25% 意味着一天换掉四分之一筹码，这时候封住的不是"锁仓"，
+    # 是别人的兑现盘被暂时接住。当天两只 80 分以上的失败单都是这个形态：
+    # 中京电子 29.2%（两次炸板后再没回封）、二六三 28.5%（全天振幅 16.6%）。
+    amt = _f(r.get("amount_yi"))
+    mv = _f(r.get("mv_yi"))
+    flow = round(amt / mv * 100, 1) if mv > 0 else 0.0
+    if flow >= 30:
+        score -= 12
+        notes.append(f"天量换手{flow:.0f}%-12")
+    elif flow >= 25:
+        score -= 8
+        notes.append(f"换手偏高{flow:.0f}%-8")
+
+    # ---- 回封次数硬闸（2026-12-16 实盘）----
+    # 只在"这一秒封得好不好"上打分是不够的：第一次炸板后回封，盘口往往还挺漂亮，
+    # 但那已经是补丁不是新封。中京电子 11:22 秒回封拿到 80.5「可打」，5 分钟后又炸，
+    # 全天没再回封。所以第 2 次及以后的封板一律最高只到「观察」，不再当买入信号。
+    cap_watch = False
+    if kind == "reseal" and reopen_n >= 1:
+        cap_watch = True
+        notes.append(f"第{reopen_n + 1}次封板（已炸{reopen_n}次）降为提示")
+    if flow >= 30:
+        cap_watch = True
+
     score = round(max(0.0, min(score, 100.0)), 1)
 
     if kind == "reopen":
@@ -154,8 +187,16 @@ def review(code: str, rows: dict, sealed: dict, pv: dict, auc: dict,
     elif code not in sealed:
         verdict, why, passed = "未封", "当前不在涨停价，不上报", False
     elif score >= SCORE_PASS:
-        verdict = "可打" if score >= 70 else "观察"
-        why = "打分过线，弹确认台" if score >= 70 else "刚过线，提示但不追"
+        if score >= 70 and not cap_watch:
+            verdict, why = "可打", "打分过线，弹确认台"
+        else:
+            verdict = "观察"
+            if cap_watch and flow >= 30:
+                why = "天量换手 / 非首次封板，只提示不追"
+            elif cap_watch:
+                why = "非首次封板，只提示不追"
+            else:
+                why = "刚过线，提示但不追"
         passed = True
     else:
         verdict, why, passed = "放弃", "打分未过线（与指令台同口径），不弹", False

@@ -120,6 +120,31 @@ def _rank_in_theme(s, g):
     return "跟风", 0.35
 
 
+def load_zb_from_events(day=None, data_dir=None):
+    """从当日事件流取「炸板次数」→ {code: n}。
+
+    为什么不直接用快照里的 zb_times：那是"此刻"重算出来的值，票掉出榜单或刷新断档时
+    会被写成 0。2026-12-16 兆威机电 10:12–11:16 破板 64 分钟，快照仍报"零炸板"，
+    于是「等回封」这条出口永远进不去，反而因为封单薄被判「放弃」——
+    用户照着这个结论挂着涨停价单，风险敞口是反的。
+    事件流是逐次状态迁移写死的，不会因为快照漂移而回退，所以取两者最大值。
+    """
+    day = day or datetime.now().strftime("%Y-%m-%d")
+    p = Path(data_dir or Path(__file__).parent / "data") / f"zt_events_{day}.json"
+    try:
+        ev = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out = {}
+    for e in (ev.get("events") or []):
+        if not isinstance(e, dict) or e.get("kind") != "reopen":
+            continue
+        c = str(e.get("code") or "")
+        if c:
+            out[c] = out.get(c, 0) + 1
+    return out
+
+
 def prev_trade_day(d: datetime | None = None):
     """上一交易日（跳过周末；节假日不处理，取不到数据时上层静默降级）。"""
     d = d or datetime.now()
@@ -233,6 +258,7 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
     idx = _theme_index(groups_theme)
     ind_by_name = {g.get("industry"): g for g in (groups_ind or [])}
 
+    ev_zb = load_zb_from_events()
     items = []
     for s in zt:
         code = str(s.get("code") or "")
@@ -273,7 +299,7 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
 
         # ---- 决策 ----
         ft = _mmss(s.get("first_time"))
-        zb = qd["zb_times"]
+        zb = max(qd["zb_times"], int(ev_zb.get(code) or 0))
         if lb >= TOP_BOARD_SKIP:
             verdict = "高位不追"
         elif zb > 0:
@@ -323,6 +349,7 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
         })
 
     items.sort(key=lambda x: (-x["score"], -(x["lianban"] or 1), x["first_time"] or "999999"))
+    items_all = items
     items = items[:top]
 
     # ---- 退潮预警：板块涨停不少，但板块指数在跌 / 跌家数多于涨家数 ----
@@ -357,13 +384,19 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
     hot = hot[:6]
 
     boards = board_scan(groups_theme, prev_map=prev_map, prev_date=prev_date)
+    # counts 必须按全集统计（2026-12-16）：items 已经截断到 top=12，
+    # 拿截断后的 items 去数档位，界面就会显示"等回封 0"这种假数字——
+    # 用户看到"没有等回封的票"和"其实有 4 只在等，只是排序掉出去了"是两个判断。
     return {
         "ts": datetime.now().strftime("%H:%M:%S"),
         "stage": stage, "cap": cap, "zt": len(zt),
         "items": items, "fade": fade, "hot": hot, "boards": boards,
-        "counts": {"可打": sum(1 for x in items if x["verdict"] == "可打"),
-                   "观察": sum(1 for x in items if x["verdict"] == "观察"),
-                   "等回封": sum(1 for x in items if x["verdict"] == "等回封")},
+        "items_total": len(items_all), "items_hidden": max(0, len(items_all) - len(items)),
+        "counts": {"可打": sum(1 for x in items_all if x["verdict"] == "可打"),
+                   "观察": sum(1 for x in items_all if x["verdict"] == "观察"),
+                   "等回封": sum(1 for x in items_all if x["verdict"] == "等回封"),
+                   "放弃": sum(1 for x in items_all if x["verdict"] == "放弃"),
+                   "高位不追": sum(1 for x in items_all if x["verdict"] == "高位不追")},
     }
 
 

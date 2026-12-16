@@ -4160,7 +4160,10 @@ function fbScoreCls(v) { return Number(v) >= 80 ? 'fb-score hot' : 'fb-score'; }
 
   function render(d){
     const c = d.counts || {};
-    if (nEl) nEl.textContent = `涨停 ${d.zt || 0} · 可打 ${c['可打'] || 0} · 观察 ${c['观察'] || 0} · 更新 ${d.ts || '--'}`;
+    if (nEl) nEl.textContent = `涨停 ${d.zt || 0} · 可打 ${c['可打'] || 0} · 观察 ${c['观察'] || 0}`
+      + (c['等回封'] ? ` · 等回封 ${c['等回封']}` : '')
+      + (d.items_hidden ? ` · 另有 ${d.items_hidden} 只未展示` : '')
+      + ` · 更新 ${d.ts || '--'}`;
     if (d.error){
       body.innerHTML = `<div class="empty-tip" style="padding:10px">指令台取数失败：${esc(d.error)}</div>`;
       return;

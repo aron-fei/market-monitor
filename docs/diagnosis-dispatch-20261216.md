@@ -338,3 +338,17 @@ print(d['high'], d['low'], d['price'])"
 `market_review_2026-12-16.md`、`battle_plan_2026-12-17.json`、`recap_2026-12-16.md` 均已按新口径重出。
 
 仍未决：板块资金/个股资金流两个东财接口今晚 curl_cffi 与原生都断连，报告该两节为「数据缺失」。
+
+
+## 12. 数据源断连追因（2026-12-16 22:20–22:50）
+
+用户问「再试一遍为啥断」。逐层测下来，断的是**东财 push2 的 /api 接口对本机出口 IP**，不是本地链路：
+
+1. push2 根路径返回 404（能拿到 HTTP 状态码 = TCP/TLS 通），但 `/api/qt/*` 在 TLS 握手后 0 字节断连；
+2. 换三个边缘 IP（61.129.129.196 / 117.184.38.132 / 101.226.30.206，--resolve 直连）全部一样；
+3. HTTP/1.1 与 h2、原生 requests、curl CLI、curl_cffi、带完整 sec-fetch 头 —— 全部一样；
+4. 同属东财的 push2ex（涨停池）200、datacenter-web 200、data.eastmoney.com 200；
+5. 同一时刻本机 IPv6 到东财在 TLS 后 0 字节，IPv4 正常 → 已全进程强制 AF_INET。
+
+处置：板块资金降级新浪、个股资金降级同花顺、工作台板块榜降级同花顺行业资金（带 degraded 标记），
+报告首行标注数据源；东财恢复后自动切回。排查工具 `tools/data_source_probe.py` 已入库。

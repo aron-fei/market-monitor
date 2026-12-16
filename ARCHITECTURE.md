@@ -692,3 +692,34 @@ launchd 用 `launchctl bootout` 卸了，plist 文件仍在 `~/Library/LaunchAge
 涨停梯队 1 板超过 6 只时，其余只列名字，不再悄悄丢弃。
 
 测试：`tests/test_focus_thickness.py`（3 条）、`tests/test_battle_plan.py`（4 条）。
+
+
+## 数据源断连排查与降级（2026-12-16 晚）
+
+**现象**：`market_review` 三、四节整段「数据缺失：curl (56)/(92)」，工作台板块榜空白。
+
+**排查结论**（`tools/data_source_probe.py` 一条命令可复现，实测 22:22）：
+
+| 数据源 | 结果 | 说明 |
+|---|---|---|
+| 东财 push2 根路径 `/` | 404 可连 | TCP+TLS 正常，能收到 HTTP 状态码 |
+| 东财 push2 `/api/qt/*` | 0 字节断开 | 三个边缘 IP、HTTP/1.1 与 h2、原生/curl/curl_cffi、全浏览器头，结果一致 |
+| 东财 push2ex（涨停池） | 200 | 同属东财但不同集群，IPv4 正常、IPv6 断 |
+| 东财 datacenter-web / 行情页 | 200 | 正常 |
+| 新浪 板块资金 / 行情 | 200 | 可用 |
+| 同花顺 行情 / 资金 | 200 | 可用 |
+| 腾讯 行情 | 200 | 可用 |
+
+判定：**东财 WAF 对本机公网出口 IP 在 push2 的行情 API 上做了 API 级限流封禁**（盘中高频轮询触发），
+不是本地网络、DNS、代理或 TLS 指纹问题。另发现本机 **IPv6 到东财不可用**（TLS 后 0 字节），
+而 IPv4 正常 → 全进程强制 AF_INET。
+
+**降级设计（换源必须留痕，不能冒充原口径）**：
+- `market_review.fetch_sector_flow`：东财 → 新浪 `MoneyFlow.ssl_bkzj_bk`，报告第三节首行写「> 数据源：新浪（…口径为全单净额，比东财大单口径偏大）」。
+- `market_review.fetch_stock_flow`：东财 → 同花顺 `stock_fund_flow_individual`（一次 5000+ 行），第四节同样标注。
+- `data_fetcher._fetch_sectors_ths_flow`：工作台板块榜在东财快照不可用时，用同花顺「行业资金」（90 行业、盘中实时刷新）顶上，并置 `degraded=True`；涨速由两次采样差分折算 %/分钟，收盘后置 None（不显示 0.00% 冒充有速度）。
+- 两个源都挂时保留 `_error` 降级，绝不编数。
+
+**东财通道顺序也改了**：原生 requests 优先、curl_cffi 只当兜底。curl_cffi 在本机对东财任何域名都是
+0.03s 内 curl(92) 立即失败（chrome/chrome110/chrome99/safari/safari17/edge101 六种指纹全挂），
+而原生请求打 push2ex / datacenter 正常 —— 说明是 curl_cffi 的 TLS/h2 栈与该机不兼容，不是指纹被识破。

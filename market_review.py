@@ -50,48 +50,55 @@ try:
 except ImportError:
     requests = None
 
-# ---- 东财 WAF 会按 TLS 指纹识别 python-requests 并断连（RemoteDisconnected），
-# ---- curl 正常而 requests 必挂（2026-11-25 实测定位）。分流：eastmoney 域名改走
-# ---- curl_cffi 伪装 Chrome 指纹（akshare 内部 requests.get 同进程生效），其余域名原生。
+# ---- 强制 IPv4（2026-12-16 实测）：本机 IPv6 出口到东财在 TLS 握手后 0 字节断连，
+# ---- 而同一域名走 IPv4 正常（push2ex 涨停池 -4 通、-6 挂）。全进程锁 AF_INET。
+import socket as _socket
+
+_GAI = _socket.getaddrinfo
+
+
+def _gai_ipv4(host, port, family=0, type=0, proto=0, flags=0):
+    return _GAI(host, port, _socket.AF_INET, type, proto, flags)
+
+
+_socket.getaddrinfo = _gai_ipv4
+
+# ---- 东财通道顺序（2026-12-16 晚重排）：原生 requests 优先，curl_cffi 只当兜底。
+# ---- 原因：curl_cffi 在本机对东财任何域名都是 0.03s 内 curl(92) 立即失败（六种指纹全挂），
+# ---- 而原生请求打 push2ex / datacenter-web 都正常，说明 curl_cffi 的 TLS/h2 栈与东财边缘不兼容。
+# ---- 另：push2.eastmoney.com 的 /api/qt/* 今晚对本机出口 IP 整段封禁（详见 fund_flow_src 注释），
+# ---- 该情形下两个通道都会失败，由 fetch_sector_flow / fetch_stock_flow 降级到新浪/同花顺。
 if requests is not None:
     try:
         from curl_cffi import requests as _cr
-        try:
-            from curl_cffi.const import CurlHttpVersion as _CHV
-        except ImportError:
-            _CHV = None
-
-        _orig_get = requests.get
-        _state = {"cr_broken": False}
-
-        def _get_by_host(url, *a, **kw):
-            if "eastmoney.com" in url:
-                kw.pop("proxies", None)
-                kw.pop("verify", None)
-                kw.setdefault("timeout", 10)
-                if not _state["cr_broken"]:
-                    # 2026-12-16 晚实测：东财对 HTTP/2 频繁 curl(92) stream reset，
-                    # 固定 HTTP/1.1；若 curl_cffi 仍断连则回退原生 requests。
-                    if _CHV is not None:
-                        kw.setdefault("http_version", _CHV.V1_1)
-                    try:
-                        return _cr.get(url, *a, impersonate="chrome", **kw)
-                    except Exception as e:
-                        _state["cr_broken"] = True
-                        print("[WARN] curl_cffi 断连（%s）→ 本进程东财接口改走原生 requests"
-                              % str(e)[:50])
-                native_kw = {k: v for k, v in kw.items()
-                             if k in ("headers", "params", "timeout", "cookies")}
-                return _orig_get(url, *a, **native_kw)
-            return _orig_get(url, *a, **kw)
-
-        requests.get = _get_by_host
     except ImportError:
-        # curl_cffi 不可用 → 保持原生 requests（与下方 akshare 分支同款哨兵写法，
-        # 禁止 except: pass —— 交付铁律：静默吞异常必须显式化）
         _cr = None
-        print("[WARN] 未安装 curl_cffi → 东财接口会被 WAF 按 TLS 指纹拦截，"
-              "主力资金/板块/龙虎榜可能整段「数据缺失」。修：pip install 'curl_cffi>=0.11'")
+
+    _orig_get = requests.get
+    _state = {"cffi_dead": False}
+
+    def _get_by_host(url, *a, **kw):
+        if "eastmoney.com" not in url:
+            return _orig_get(url, *a, **kw)
+        kw.pop("proxies", None)
+        kw.pop("verify", None)
+        kw.setdefault("timeout", 10)
+        try:
+            return _orig_get(url, *a, **kw)
+        except Exception as e_native:
+            if _cr is None or _state["cffi_dead"]:
+                raise
+            ckw = {k: v for k, v in kw.items()
+                   if k in ("headers", "params", "timeout", "cookies")}
+            try:
+                return _cr.get(url, *a, impersonate="chrome", **ckw)
+            except Exception as e_cffi:
+                _state["cffi_dead"] = True
+                print("[WARN] 东财双通道皆断 native=%s / cffi=%s（%s）"
+                      % (type(e_native).__name__, str(e_cffi)[:40], url.split("?")[0][-40:]))
+                raise e_native
+
+    requests.get = _get_by_host
 
 try:
     import akshare as ak
@@ -213,9 +220,7 @@ def fetch_market_flow(date_str):
 
 
 # ---------------------------------------------------------------- 板块资金流
-def fetch_sector_flow():
-    if ak is None:
-        return _fail("板块资金", "no akshare")
+def _sector_from_east():
     df = ak.stock_sector_fund_flow_rank(indicator="今日", sector_type="行业资金流")
     df2 = ak.stock_sector_fund_flow_rank(indicator="今日", sector_type="概念资金流")
     def _top(d, n, asc):
@@ -230,13 +235,32 @@ def fetch_sector_flow():
                  "lead": r.get("今日主力净流入最大股", "")}
                 for _, r in d.iterrows() if r["名称"] in keep]
     return {"in": _top(df, 10, False), "out": _top(df, 5, True),
-            "concept_in": _top(df2, 5, False)}
+            "concept_in": _top(df2, 5, False), "source": "东财 push2"}
+
+
+def fetch_sector_flow():
+    """东财优先，封禁期降级新浪。source 字段必须透传到报告，读者要能看出这是谁家的数。"""
+    if ak is not None:
+        try:
+            return _sector_from_east()
+        except Exception as e:
+            print("[WARN] 板块资金 东财不可用（%s）→ 降级新浪" % str(e)[:60])
+    try:
+        import fund_flow_src as ff
+        ind = ff.sector_flow_sina("industry", num=100)
+        con = ff.sector_flow_sina("concept", num=100)
+        if not ind:
+            raise RuntimeError("新浪板块返回空")
+        ind.sort(key=lambda x: -x["main_yi"])
+        return {"in": ind[:10], "out": list(reversed(ind))[:5],
+                "concept_in": con[:5],
+                "source": "新浪（东财 push2 被封，口径为全单净额，数值比东财大单口径偏大）"}
+    except Exception as e:
+        return _fail("板块资金", e)
 
 
 # ---------------------------------------------------------------- 个股资金流
-def fetch_stock_flow():
-    if ak is None:
-        return _fail("个股资金", "no akshare")
+def _stock_from_east():
     df = ak.stock_individual_fund_flow_rank(indicator="今日")
     df["今日主力净流入-净额"] = __import__("pandas").to_numeric(
         df["今日主力净流入-净额"], errors="coerce")
@@ -261,7 +285,40 @@ def fetch_stock_flow():
         return rows
     return {"in_top": _pick(df, 12),
             "absorbable": _pick(df, 6, max_pct=7.0),   # 未涨停可低吸
-            "out_top": _pick(df, 8, asc=True)}
+            "out_top": _pick(df, 8, asc=True),
+            "source": "东财 push2"}
+
+
+def fetch_stock_flow():
+    """东财优先，封禁期降级同花顺。同花顺「净额」是流入减流出（全单），比东财主力口径偏大。"""
+    if ak is not None:
+        try:
+            return _stock_from_east()
+        except Exception as e:
+            print("[WARN] 个股资金 东财不可用（%s）→ 降级同花顺" % str(e)[:60])
+    try:
+        import fund_flow_src as ff
+        rows = ff.stock_flow_ths(ak)
+        if not rows:
+            raise RuntimeError("同花顺个股资金返回空")
+
+        def _pick(seq, n, max_pct=None):
+            out = []
+            for r in seq:
+                if max_pct is not None and r["pct"] > max_pct:
+                    continue
+                out.append({"code": r["code"], "name": r["name"], "close": r["close"],
+                            "pct": r["pct"], "main_yi": r["main_yi"],
+                            "main_pct": r["main_pct"]})
+                if len(out) >= n:
+                    break
+            return out
+        return {"in_top": _pick(rows, 12),
+                "absorbable": _pick(rows, 6, max_pct=7.0),
+                "out_top": _pick(list(reversed(rows)), 8),
+                "source": "同花顺（东财 push2 被封，净额为全单口径，比东财主力口径偏大）"}
+    except Exception as e:
+        return _fail("个股资金", e)
 
 
 # ---------------------------------------------------------------- 龙虎榜
@@ -529,6 +586,8 @@ def render_md(date_str, next_date, indices, mkt_flow, sector_flow, stock_flow,
     if "_error" in sector_flow:
         L.append("- 数据缺失：%s" % sector_flow["_error"])
     else:
+        if sector_flow.get("source"):
+            L.append("> 数据源：%s\n" % sector_flow["source"])
         L.append("**净流入 TOP10（行业）**\n")
         L.append("| 板块 | 涨跌 | 主力净流入 | 领涨股 |")
         L.append("|---|---|---|---|")
@@ -549,6 +608,8 @@ def render_md(date_str, next_date, indices, mkt_flow, sector_flow, stock_flow,
     if "_error" in stock_flow:
         L.append("- 数据缺失：%s" % stock_flow["_error"])
     else:
+        if stock_flow.get("source"):
+            L.append("> 数据源：%s\n" % stock_flow["source"])
         L.append("**主力净流入 TOP12**\n")
         L.append("| 代码 | 名称 | 收盘 | 涨跌 | 主力净流入 | 净占比 |")
         L.append("|---|---|---|---|---|---|")

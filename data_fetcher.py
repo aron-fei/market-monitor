@@ -421,6 +421,16 @@ class MarketData:
             print(f"[sector] 东财口径失败，回落到同花顺: {type(e).__name__}: {e}")
             rows, src = [], ""
         if not rows:
+            # 2026-12-16 新增：东财 push2 对本机 IP 是被 WAF 封的（根路径通、/api 全断），
+            # 而同花顺「行业资金」接口盘中涨跌幅和净额都是实时刷新的，
+            # 比 stock_board_industry_summary_ths 的冻结快照靠谱，放在它前面。
+            try:
+                rows = self._fetch_sectors_ths_flow()
+                src = "ths_flow"
+            except Exception as e:
+                print(f"[sector] 同花顺行业资金口径失败: {type(e).__name__}: {e}")
+                rows, src = [], ""
+        if not rows:
             try:
                 rows = self._fetch_sectors_ths()
                 src = "ths"
@@ -457,6 +467,45 @@ class MarketData:
                 "zt_count": int(b.get("zt") or 0),  # 板块内涨停家数（打板看这个）
             })
         return out
+
+    def _fetch_sectors_ths_flow(self):
+        """同花顺「行业资金」（90 个行业，一次请求）：盘中涨跌幅/净额实时刷新的兜底口径。
+
+        字段可对上的：涨跌幅、净额（元→亿）、领涨股；缺的：涨速、涨停家数、涨跌家数，
+        一律给 None/0 并让前端显示「--」，绝不拿别的口径凑数。
+        """
+        df = ak.stock_fund_flow_industry(symbol="即时")
+        now = time.time()
+        # 收盘后 pct 冻结，差分恒为 0，显示「--」比显示 0.00% 诚实
+        in_trading = (market_status()[0] == "trading")
+        prev = getattr(self, "_ths_flow_prev", None) or {}
+        cur = {}
+        rows = []
+        for _, r in df.iterrows():
+            name = str(r["行业"]).strip()
+            pct = float(r["行业-涨跌幅"])
+            # 涨速兜底：用两次采样的涨幅差折算成「%/分钟」，口径与东财 speed_1m 不同，
+            # 但「加速/降温」的方向判断能用；样本间隔超过 5 分钟就不算（不可比）。
+            speed = None
+            p0 = prev.get(name)
+            if in_trading and p0 and 0 < (now - p0[0]) <= 300:
+                speed = round((pct - p0[1]) / ((now - p0[0]) / 60.0), 2)
+            cur[name] = (now, pct)
+            rows.append({
+                "name": name,
+                "pct": pct,
+                "amount": None,
+                "net_inflow": round(float(r["净额"]), 2),   # 接口已是亿
+                "up_count": 0, "down_count": 0,
+                "leader": str(r.get("领涨股") or ""),
+                "leader_pct": float(r.get("领涨股-涨跌幅") or 0.0),
+                "speed_1m": speed, "speed_5m": None,
+                "zt_count": 0,
+                "company_count": int(r.get("公司家数") or 0),
+                "degraded": True,   # 换源必须留痕，前端/复盘能看出这不是东财口径
+            })
+        self._ths_flow_prev = cur
+        return rows
 
     def _fetch_sectors_ths(self):
         df = ak.stock_board_industry_summary_ths()

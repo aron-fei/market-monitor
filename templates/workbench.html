@@ -8668,6 +8668,243 @@ function openConfirmManual() {
 }
 function _lotSize(sym) { return /^688/.test(String(sym || '').split('.')[0]) ? 200 : 100; }
 
+// ===== 确认台卡片内嵌分时 + 5 日线（2026-12-16）=====
+// 弹出来的每张单都要能一眼判断：现在是往上还是往下、站上还是破了 5 日线。
+// 小图直接画在卡片里（不点也能看），点一下出大图，大图打开期间每 12 秒自刷新。
+const _TL = new Map();                 // sym → {at, data}，20 秒内复用，避免连点重复打接口
+function _tlGet(sym, force) {
+  const hit = _TL.get(sym);
+  if (!force && hit && Date.now() - hit.at < 20000) return Promise.resolve(hit.data);
+  return fetch('/api/timeline?code=' + encodeURIComponent(sym))
+    .then(r => r.json())
+    .then(d => { _TL.set(sym, { at: Date.now(), data: d }); return d; });
+}
+function _tlPct(v) { return (v > 0 ? '+' : '') + Number(v || 0).toFixed(2) + '%'; }
+function _tlColor(d) { return (d.pct || 0) >= 0 ? '#cf222e' : '#1a7f37'; }
+
+function _tlStatus(d, sugPx) {
+  const c = _tlColor(d);
+  const arrow = d.trend === 'up' ? '↗' : (d.trend === 'down' ? '↘' : '→');
+  const avgTxt = d.trend === 'up' ? '均价上方' : (d.trend === 'down' ? '均价下方' : '贴均价');
+  let ma;
+  if (d.ma5_line == null) ma = '<span style="color:#8c959f">5日线数据不足</span>';
+  else if (d.above_ma5) ma = `<b style="color:#cf222e">站上5日线 ${_tlPct(d.gap_ma5)}</b>`;
+  else ma = `<b style="color:#1a7f37">破5日线 ${_tlPct(d.gap_ma5)}</b>`;
+  const maVal = d.ma5_line == null ? '' : `（${Number(d.ma5_line).toFixed(2)}）`;
+  // 建议价是这张单的锚：现价已经跌破建议价，就说明「当初那个价买不到/不该买了」
+  let sug = '';
+  const sp = Number(sugPx || 0);
+  if (sp > 0) {
+    const g = (d.price / sp - 1) * 100;
+    sug = ` ｜ <span style="color:${g >= 0 ? '#cf222e' : '#1a7f37'}">较建议价 ${_tlPct(g)}</span>`;
+  }
+  return `<span style="color:${c};font-weight:700">${arrow} ${_tlPct(d.pct)}</span> ｜ ${ma}${maVal} ｜ <span style="color:#8c959f">${avgTxt} ${Number(d.avg || 0).toFixed(2)}</span>${sug}`;
+}
+
+// 小图：只画价格 + 昨收虚线 + 5 日线虚线，够看出方向和位置
+function _tlDrawSpark(el, d) {
+  const cv = el.querySelector('[data-tlc]');
+  if (!cv) return;
+  const pts = (d.points || []).map(p => p[1]);
+  if (pts.length < 2) return;
+  const W = cv.width, H = cv.height, ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  const refs = pts.slice();
+  if (d.prev_close) refs.push(d.prev_close);
+  if (d.ma5_line) refs.push(d.ma5_line);
+  let lo = Math.min.apply(null, refs), hi = Math.max.apply(null, refs);
+  const pad = (hi - lo) * 0.12 || 0.02;
+  lo -= pad; hi += pad;
+  const y = v => H - 3 - (v - lo) / (hi - lo) * (H - 6);
+  const x = i => 2 + i / (pts.length - 1) * (W - 4);
+  const line = (v, color, dash) => {
+    ctx.save(); ctx.setLineDash(dash || []); ctx.strokeStyle = color; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, y(v)); ctx.lineTo(W, y(v)); ctx.stroke(); ctx.restore();
+  };
+  if (d.prev_close) line(d.prev_close, '#9aa4b0', [3, 3]);
+  if (d.ma5_line) line(d.ma5_line, '#8b5cf6', [4, 3]);
+  const c = _tlColor(d);
+  ctx.beginPath();
+  pts.forEach((p, i) => i ? ctx.lineTo(x(i), y(p)) : ctx.moveTo(x(i), y(p)));
+  ctx.strokeStyle = c; ctx.lineWidth = 1.4; ctx.stroke();
+  ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath();
+  ctx.globalAlpha = 0.10; ctx.fillStyle = c; ctx.fill(); ctx.globalAlpha = 1;
+  const t = el.querySelector('[data-tlt]');
+  if (t) t.innerHTML = _tlStatus(d, el.getAttribute('data-tlp'));
+}
+
+function _tlDrawBig(cv, d) {
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  const L = 8, R = 74, T = 10, B = 18, VOL = 56;      // 右侧留价签，底部留时间和量
+  const w = W - L - R, h = H - T - B - VOL - 6;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+  const pts = d.points || [];
+  if (pts.length < 2) return;
+  const price = pts.map(p => p[1]), avg = pts.map(p => p[2]);
+  const refs = price.concat(avg);
+  if (d.prev_close) refs.push(d.prev_close);
+  if (d.ma5_line) refs.push(d.ma5_line);
+  let lo = Math.min.apply(null, refs), hi = Math.max.apply(null, refs);
+  const pad = (hi - lo) * 0.08 || 0.03;
+  lo -= pad; hi += pad;
+  const y = v => T + (hi - v) / (hi - lo) * h;
+  const x = i => L + i / (pts.length - 1) * w;
+
+  // 横向网格 + 右侧价签
+  ctx.font = '10px -apple-system,Helvetica,Arial'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  for (let k = 0; k <= 4; k++) {
+    const v = lo + (hi - lo) * k / 4, yy = y(v);
+    ctx.strokeStyle = '#f0f2f5'; ctx.beginPath(); ctx.moveTo(L, yy); ctx.lineTo(L + w, yy); ctx.stroke();
+    ctx.fillStyle = '#94a3b8'; ctx.fillText(v.toFixed(2), L + w + 4, yy);
+  }
+  const hline = (v, color, dash, label) => {
+    if (v == null) return;
+    const yy = y(v);
+    ctx.save(); ctx.setLineDash(dash || []); ctx.strokeStyle = color; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(L, yy); ctx.lineTo(L + w, yy); ctx.stroke(); ctx.restore();
+    ctx.font = 'bold 10px -apple-system,Helvetica,Arial';
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = 'rgba(255,255,255,.86)';        // 白底，避免标签压在分时线上看不清
+    ctx.fillRect(L + 1, yy - 16, tw + 4, 12);
+    ctx.fillStyle = color;
+    ctx.fillText(label, L + 3, yy - 7);
+  };
+  hline(d.prev_close, '#94a3b8', [4, 3], '昨收 ' + Number(d.prev_close || 0).toFixed(2));
+  hline(d.ma5_line, '#7c3aed', [5, 3], '5日线 ' + Number(d.ma5_line || 0).toFixed(2));
+
+  // 成交量（按每分钟涨跌染色）
+  const vols = d.vols || [], vmax = Math.max.apply(null, vols.concat([1]));
+  const vTop = T + h + 6, vH = VOL - 6;
+  vols.forEach((v, i) => {
+    const bh = Math.max(0, v / vmax * vH);
+    const up = i === 0 ? price[0] >= (d.prev_close || price[0]) : price[i] >= price[i - 1];
+    ctx.fillStyle = up ? 'rgba(207,34,46,.55)' : 'rgba(26,127,55,.55)';
+    const bw = Math.max(1, w / vols.length * 0.8);
+    ctx.fillRect(x(i) - bw / 2, vTop + vH - bh, bw, bh);
+  });
+
+  // 均价线
+  ctx.beginPath();
+  avg.forEach((p, i) => i ? ctx.lineTo(x(i), y(p)) : ctx.moveTo(x(i), y(p)));
+  ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 1.2; ctx.stroke();
+
+  // 分时线 + 面积
+  const c = _tlColor(d);
+  ctx.beginPath();
+  price.forEach((p, i) => i ? ctx.lineTo(x(i), y(p)) : ctx.moveTo(x(i), y(p)));
+  ctx.strokeStyle = c; ctx.lineWidth = 1.7; ctx.stroke();
+  ctx.lineTo(x(price.length - 1), T + h); ctx.lineTo(x(0), T + h); ctx.closePath();
+  ctx.globalAlpha = 0.10; ctx.fillStyle = c; ctx.fill(); ctx.globalAlpha = 1;
+
+  // 时间轴
+  ctx.fillStyle = '#94a3b8'; ctx.font = '10px -apple-system,Helvetica,Arial';
+  ctx.textAlign = 'center';
+  [0, Math.floor(pts.length / 4), Math.floor(pts.length / 2),
+   Math.floor(pts.length * 3 / 4), pts.length - 1].forEach(i => {
+    const t = pts[i][0];
+    ctx.fillText(t.slice(0, 2) + ':' + t.slice(2), x(i), H - 8);
+  });
+}
+
+function openTimeline(sym, name) {
+  let box = document.getElementById('tl-modal');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'tl-modal';
+    box.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:center;justify-content:center;z-index:9999';
+    box.innerHTML = `<div id="tl-card" style="background:#fff;border-radius:14px;padding:16px 18px;box-shadow:0 20px 60px rgba(0,0,0,.28);max-width:96vw">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:8px">
+        <div>
+          <div id="tl-title" style="font-weight:700;font-size:15px;color:#1f2328"></div>
+          <div id="tl-sub" style="font-size:12px;color:#57606a;margin-top:5px;line-height:1.6"></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex:none">
+          <button id="tl-refresh" style="padding:6px 10px;border:1px solid #d0d7de;background:#fff;border-radius:8px;cursor:pointer;font-size:12px">刷新</button>
+          <button id="tl-close" style="padding:6px 10px;border:1px solid #d0d7de;background:#fff;border-radius:8px;cursor:pointer;font-size:12px">关闭</button>
+        </div>
+      </div>
+      <canvas id="tl-canvas" width="820" height="380" style="border:1px solid #eef1f4;border-radius:8px;display:block"></canvas>
+      <div style="font-size:11px;color:#8c959f;margin-top:8px">紫虚线=5日线（站上/跌破看现价在哪一侧）· 灰虚线=昨收 · 黄线=均价 · 下方柱=分钟量</div>
+    </div>`;
+    document.body.appendChild(box);
+    box.addEventListener('click', e => { if (e.target === box) closeTimeline(); });
+    box.querySelector('#tl-close').onclick = closeTimeline;
+    box.querySelector('#tl-refresh').onclick = () => { if (box._sym) _tlLoadBig(box._sym, true); };
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && box.style.display !== 'none') closeTimeline();
+    });
+  }
+  box._sym = sym;
+  box.style.display = 'flex';
+  box.querySelector('#tl-title').textContent = (name ? name + ' ' : '') + String(sym).split('.')[0] + ' · 当日分时';
+  box.querySelector('#tl-sub').innerHTML = '<span style="color:#8c959f">加载中…</span>';
+  const cv = box.querySelector('#tl-canvas');
+  cv.getContext('2d').clearRect(0, 0, cv.width, cv.height);
+  _tlLoadBig(sym, true);
+  if (box._timer) clearInterval(box._timer);
+  box._timer = setInterval(() => {
+    if (box.style.display !== 'none' && box._sym === sym) _tlLoadBig(sym, true);
+  }, 12000);
+}
+function closeTimeline() {
+  const box = document.getElementById('tl-modal');
+  if (!box) return;
+  if (box._timer) { clearInterval(box._timer); box._timer = null; }
+  box.style.display = 'none';
+}
+function _tlLoadBig(sym, force) {
+  const box = document.getElementById('tl-modal');
+  if (!box) return;
+  _tlGet(sym, force).then(d => {
+    const sub = box.querySelector('#tl-sub');
+    if (!d || d.ok === false) { if (sub) sub.innerHTML = `<span style="color:#cf222e">${esc((d && d.error) || '无数据')}</span>`; return; }
+    if (sub) {
+      const parts = [`<b style="font-size:14px;color:${_tlColor(d)}">${Number(d.price).toFixed(2)} ${_tlPct(d.pct)}</b>`,
+                     _tlStatus(d),
+                     `高 ${Number(d.high || 0).toFixed(2)} / 低 ${Number(d.low || 0).toFixed(2)} / 开 ${Number(d.open || 0).toFixed(2)}`,
+                     d.amt_yi != null ? `额 ${d.amt_yi} 亿` : '',
+                     d.turnover != null ? `换手 ${d.turnover}%` : '',
+                     d.last30 != null ? `近30分钟 ${(_tlPct(d.last30 * 100 / (d.price || 1)))}` : '',
+                     `<span style="color:#8c959f">更新 ${esc(d.updated || '')}</span>`];
+      sub.innerHTML = parts.filter(Boolean).join(' ｜ ');
+    }
+    _tlDrawBig(box.querySelector('#tl-canvas'), d);
+  }).catch(e => {
+    const sub = box.querySelector('#tl-sub');
+    if (sub) sub.innerHTML = `<span style="color:#cf222e">分时获取失败：${esc(e.message || e)}</span>`;
+  });
+}
+
+// 卡片渲染完后，并发 4 路把每张单的分时小图补上
+function _bindTimeline() {
+  const q = Array.from(document.querySelectorAll('#confirm-body [data-tl]'));
+  const run = () => {
+    const el = q.shift();
+    if (!el) return Promise.resolve();
+    const sym = el.getAttribute('data-tl');
+    const nm = el.getAttribute('data-tln') || '';
+    el.onclick = () => openTimeline(sym, nm);
+    return _tlGet(sym).then(d => {
+      if (!d || d.ok === false) throw new Error((d && d.error) || '无数据');
+      _tlDrawSpark(el, d);
+    }).catch(e => {
+      const t = el.querySelector('[data-tlt]');
+      if (t) t.innerHTML = `<span style="color:#cf222e">分时获取失败：${esc(e.message || String(e))}</span>`;
+    }).then(run);
+  };
+  Promise.all([run(), run(), run(), run()]);
+}
+
+function _tlBlock(it) {
+  return `<div data-tl="${esc(it.symbol)}" data-tln="${esc(it.name || '')}" data-tlp="${esc(it.suggest_price || it.price || '')}" title="点击看大图（当日分时 + 5日线）"
+    style="margin-top:9px;padding-top:8px;border-top:1px dashed #e5e7eb;display:flex;gap:10px;align-items:center;cursor:zoom-in">
+    <canvas data-tlc width="204" height="44" style="flex:none;border-radius:5px;background:#fafbfc;border:1px solid #f0f2f5"></canvas>
+    <div data-tlt style="font-size:11.5px;line-height:1.5;color:#8c959f;min-width:0">分时加载中…</div>
+  </div>`;
+}
+
 function _rowBuy(it, i) {
   const lim = it.is_limit_up ? '<span style="background:#cf222e;color:#fff;padding:1px 6px;border-radius:3px;font-size:10px;margin-left:6px">⚠ 已封涨停</span>' : '';
   const note = it.note ? `<div style="font-size:11.5px;color:#656d76;margin-top:6px;line-height:1.5">${esc(it.note)}</div>` : '';
@@ -8692,6 +8929,7 @@ function _rowBuy(it, i) {
         <div style="font-weight:700;font-size:14px;color:#1f2328">${esc(it.name)} <span style="font-size:11px;color:#8c959f;font-weight:400">${esc(it.symbol)}</span>${lim}</div>
         <div style="margin-top:6px;font-size:12px;color:#57606a">建议价 <b style="color:#0969da">${it.suggest_price}</b> · 建议 <b>${sug}</b> 手 · <span data-amt>约 ¥${fmt(amt,0)}</span></div>
         ${note}${st}
+        ${_tlBlock(it)}
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex:none">
         <input type="number" min="0.01" step="0.01" value="${done ? (donePx || px) : px}" data-price="${i}" title="实际成交价，默认建议价" ${ro} style="width:74px;padding:7px 8px;border:1px solid #d0d7de;border-radius:8px;font-size:12.5px;text-align:right;${roStyle}">
@@ -8722,6 +8960,7 @@ function _rowSell(it, i) {
         <div style="font-weight:700;font-size:14px;color:#1f2328">${esc(it.name)} <span style="font-size:11px;color:#8c959f;font-weight:400">${esc(it.symbol)}</span><span style="background:#fff4e5;color:#9a6700;padding:1px 6px;border-radius:3px;font-size:10px;margin-left:6px">建议${badge}</span></div>
         <div style="margin-top:6px;font-size:12px;color:#57606a">持仓 <b>${held}</b> 手 · 现价 ${it.price} <span style="color:${pctColor}">${pct > 0 ? '+' : ''}${pct.toFixed(2)}%</span> · 建议卖 <b>${rec}</b> 手</div>
         ${note}
+        ${_tlBlock(it)}
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex:none">
         <input type="number" min="0.01" step="0.01" value="${Number(it.price || 0)}" data-sprice="${i}" title="实际卖出价，默认现价" style="width:74px;padding:7px 8px;border:1px solid #d0d7de;border-radius:8px;font-size:12.5px;text-align:right">
@@ -8800,6 +9039,7 @@ function showConfirmModal(preserve) {
     b.onclick = () => _submitConfirm('sell', b.dataset.sym, b.dataset.sact, b.dataset.idx);
   });
   _restoreInputs(preserve);   // 回填用户此前手改的价格/手数（已确认行除外）
+  try { _bindTimeline(); } catch (e) { console.warn('timeline', e); }
   $('confirm-modal').style.display = 'flex';
   try { loadGateBanner(); } catch (e) { console.warn('gate banner', e); }
 }

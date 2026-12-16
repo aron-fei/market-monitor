@@ -44,6 +44,7 @@ import zt_board_stat  # 2026-11-06 开盘啦借鉴：板块强度榜 / 涨停晋
 import pulse  # 2026-12-12 盘中指令台：涨停→归因（题材/消息/资金/地位）→决策
 import theme_index  # 2026-12-12 题材索引（东财数据中心全市场「个股↔概念」双向索引）
 import intel_sentinel  # 2026-12-12 情报哨兵：消息→题材→关注池→加速→待确认买入单
+import timeline  # 2026-12-16 确认台卡片里的当日分时 + 5 日线位置
 import gjd_etf  # 2026-11-06 GJD 宽基 ETF 资金面（国家队是否放量买入 → 推票闸门修正项）
 from datetime import datetime, timedelta
 import json
@@ -2858,6 +2859,26 @@ def api_confirm_pending():
 def _lot_size_for(symbol):
     """最小交易单位（股）：科创板 688 为 200 股/手，其余 100 股/手。"""
     return 200 if str(symbol).split(".")[0].startswith("688") else 100
+
+
+@app.route("/api/timeline")
+def api_timeline():
+    """确认台卡片用：一只票的当日分时 + 5 日线位置（2026-12-16）。
+
+    卡片上只有建议价和建议手数，看不到「现在是往上还是往下、有没有破 5 日线」。
+    这个接口把这两件事一次算完给前端画：分时点、均价、昨收、5 日线临界价。
+    """
+    sym = str(request.args.get("code") or "").strip()
+    if not sym:
+        return jsonify({"ok": False, "error": "缺少 code"})
+    code = sym.split(".")[0]
+    if not (code.isdigit() and len(code) == 6):
+        return jsonify({"ok": False, "error": "code 必须是 6 位数字或带 .SZ/.SS 后缀"})
+    try:
+        return jsonify(timeline.build(sym))
+    except Exception as e:
+        return jsonify({"ok": False, "code": code, "sym": sym,
+                        "error": "%s: %s" % (type(e).__name__, e)})
 
 
 def _run_confirm_now(target):

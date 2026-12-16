@@ -288,8 +288,18 @@ def build_gate(review, mode=None, asof=None, write=True):
             # 风向标反过来当【供票源】用（修复"复盘只能拦不能推"），必须知道板数。
             "board_days": bd,
             "pct": w.get("pct"),
+            # 2026-12-16：封单厚度随焦点池落盘，recap 直接列表展示
+            "fund_yi": w.get("fund_yi"),
+            "seal_flow_pct": w.get("seal_flow_pct"),
             "why": (w.get("why") or "")[:100],
         }
+        # 双保险：薄封的接力票不进 focus（wind_vane 已过滤一遍，这里兜底历史/外部来源）
+        if (w.get("kind") == "relay" and w.get("seal_flow_pct") is not None
+                and float(w.get("seal_flow_pct")) < 1.0):
+            item["excluded_reason"] = ("封单占流通仅 %.2f%%（<1%% 薄封），不进接力池"
+                                       % float(w.get("seal_flow_pct")))
+            focus_excluded.append(item)
+            continue
         if bd > max_bd:
             item["excluded_reason"] = ("%d 板 > 「%s」段允许的最高 %d 板（不接力高位连板）"
                                        % (bd, stage, max_bd))
@@ -1207,8 +1217,17 @@ def _sync_current_copy(gate, log=print):
         old_asof = None
     new_asof = str(gate.get("asof"))[:10]
     if old_asof == new_asof:
-        log("[gate_auto] current 副本已就绪（asof=%s，无需重写）" % new_asof)
-        return True
+        # 2026-12-16 修：asof 相同≠内容相同。当晚改口径重建闸门后，current 因
+        # asof 未变被跳过，battle_plan / load_gate 仍读旧焦点池。比对内容再决定。
+        try:
+            old_obj = json.loads(cur.read_text(encoding="utf-8"))
+            if json.dumps(old_obj, sort_keys=True, ensure_ascii=False) == \
+               json.dumps(gate, sort_keys=True, ensure_ascii=False):
+                log("[gate_auto] current 副本已就绪（asof=%s，内容一致）" % new_asof)
+                return True
+            log("[gate_auto] current 副本内容过期（asof=%s 同日期但口径已变）→ 重写" % new_asof)
+        except Exception as e:
+            log("[gate_auto] WARN current 副本比对失败（%s）→ 按过期处理重写" % e)
     ok = _write_json(cur, gate)
     if ok:
         log("[gate_auto] current 副本已同步: %s（asof %s → %s）" % (cur.name, old_asof, new_asof))

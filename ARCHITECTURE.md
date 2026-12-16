@@ -662,3 +662,33 @@ launchd 用 `launchctl bootout` 卸了，plist 文件仍在 `~/Library/LaunchAge
   前端 `items` 为空即关窗并提示写库结果；对旧 DOM 点已删行返回 `kind="stale"`，前端静默刷新不报错。
 - 出单侧不受影响：`_append_or_create` 跳过 `.confirmed.json`，新单照常新建文件。
 - 2026-12-16 13:10 遗留的那个空 `pending_buy_confirm_盘中_*.json` 已按新口径收口。
+
+
+## 复盘口径：第四批整改（2026-12-16 盘后）
+
+盘后对今日 recap / market_review / shadow_scorecard 做了自查，发现 7 处问题并逐项修：
+
+1. **打分卡脏样本**（上一批已修）：非交易时段幽灵单已隔离为 `status=invalid`。
+2. **焦点池与 hard_block 自相矛盾**：recap 焦点池前加「只是观察池，不是开仓清单」横幅。
+3. **缺「照做会怎样」对照**：recap 新增「影子对照」小节（`sec_shadow`），直接读
+   `data/shadow_book.json`：已结算胜率/累计盈亏/单笔期望 + 未结算持仓 + 已隔离笔数 + 最差三笔。
+4. **焦点池不吃封单厚度**（`review_deep.wind_vane`）：
+   - 换手接力改按「封单占流通市值」排序且 `<1%` 不进池（原来只按成交额，电科 0.07%、兆威 0.87% 占位）；
+   - 先锋池真正剔除一字板（注释写剔除、代码没剔，09:25 一字板把国光电器挤出池）；
+   - 低位首板加同口径薄封闸（二六三 0.97% + 换手 35% 天量不再进池）；
+   - `review_gate.build_gate` 落盘 `fund_yi / seal_flow_pct` 并对 relay 做 <1% 兜底剔除。
+5. **空间断板漏写**（`market_review.fetch_zt_pool`）：新增昨日涨停池 + 炸板池交叉，
+   输出「昨日 N 只 → 今日再封 M 只（晋级率 X%）」与每只高位断板票的 ⚠ 信号
+   （中旗新材昨日 2 板、今日摸 3 板后炸开收 +4.01%，此前复盘完全没提）。
+6. **盯盘清单模板化买点**：`build_battle_plan._plan` 按 闸门硬阻断 > 个股大面(≤−5%) >
+   天量换手(≥25%) > 昨日涨停溢价(<1%) 逐级收口，不再所有票共用「高开 2~5% 可低吸」。
+7. **东财接口断连导致好报告被空数据覆盖**：`market_review` 的 curl_cffi 通道固定 HTTP/1.1，
+   断连后本进程自动回退原生 requests 并打 WARN（今晚实测 curl_cffi 全挂、原生可用）。
+   板块/个股资金流两个接口今晚原生也断连，该两节仍标「数据缺失」，不拿旧数据冒充。
+
+另修：`review_gate._sync_current_copy` 原来只看 asof 是否相同，口径重建后 current 副本不更新，
+下游 battle_plan / load_gate 读旧焦点池；改为 asof 相同也比对内容，不同则重写。
+
+涨停梯队 1 板超过 6 只时，其余只列名字，不再悄悄丢弃。
+
+测试：`tests/test_focus_thickness.py`（3 条）、`tests/test_battle_plan.py`（4 条）。

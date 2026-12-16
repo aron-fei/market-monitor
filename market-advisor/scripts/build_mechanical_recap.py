@@ -137,6 +137,41 @@ def sec_account(bt, date_str):
     return lines
 
 
+def sec_shadow(date_str):
+    """影子账本对照：「如果照做会怎样」。复盘原来只写模拟盘空仓 +0，
+    但用户要的是"不执行也知道推票质量"——答案在影子账本，必须进复盘（2026-12-16）。"""
+    path = os.path.join(os.path.dirname(REPORTS_DIR), "data", "shadow_book.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            book = json.load(f)
+    except Exception:
+        return []
+    trades = book.get("trades") or []
+    closed = [t for t in trades if t.get("status") == "closed"]
+    opened = [t for t in trades if t.get("status") == "open"]
+    bad = [t for t in trades if t.get("status") == "invalid"]
+    if not (closed or opened or bad):
+        return []
+    pnl = sum(float(t.get("pnl") or 0) for t in closed)
+    wins = len([t for t in closed if float(t.get("pnl") or 0) > 0])
+    lines = ["", "**影子对照（假设每张弹单都照做，按策略卖价结算）**：", ""]
+    if closed:
+        lines.append("- 已结算 %d 笔：胜率 %.0f%% ｜ 累计 **%+.0f 元** ｜ 单笔期望 %+.0f 元 ｜ 平均 %+.2f%%" % (
+            len(closed), wins / len(closed) * 100, pnl, pnl / len(closed),
+            sum(float(t.get("pnl_pct") or 0) for t in closed) / len(closed)))
+        lines.append("- 解读：累计与单笔期望为负 → 当前推票是负期望，确认台弹单**不该照单全收**。")
+    if opened:
+        lines.append("- 未结算 %d 笔（等下一交易日策略出卖价）：%s" % (
+            len(opened), "、".join(str(t.get("name")) for t in opened[:8])))
+    if bad:
+        lines.append("- ⚠ 已隔离无效样本 %d 笔（非交易时段出单/价格非法），不计入上方统计。" % len(bad))
+    worst = sorted(closed, key=lambda x: float(x.get("pnl_pct") or 0))[:3]
+    if worst:
+        lines.append("- 最差三笔：%s" % "；".join(
+            "%s %+.2f%%" % (t.get("name"), float(t.get("pnl_pct") or 0)) for t in worst))
+    return lines
+
+
 def sec_tomorrow(gate):
     lines = [
         "## ④ 明日闸门与焦点池（trade_gate.json，asof %s）" % gate.get("asof", "—"), "",
@@ -155,11 +190,16 @@ def sec_tomorrow(gate):
             lines += ["", "> ⛔ **hard_block 生效中：下表只是观察池，不是开仓清单。**"
                           "入选理由里的「可参与/可低吸」指形态，不代表明日可下单；"
                           "只有逃生阀触发（实时温度 ≥60）且闸门降级后，才按 cap 轻仓试错。"]
-        lines += ["", "| 标的 | 类型 | 连板 | 涨幅 | 入选理由 |", "|---|---|---|---|---|"]
+        lines += ["", "| 标的 | 类型 | 连板 | 涨幅 | 封单/占流通 | 入选理由 |",
+                  "|---|---|---|---|---|---|"]
         for f in focus:
-            lines.append("| %s | %s | %s板 | %s | %s |" % (
+            sf = f.get("seal_flow_pct")
+            seal = ("%s 亿 / %s" % (_fmt(f.get("fund_yi")), ("%.2f%%" % sf) if sf is not None else "—")
+                    if f.get("fund_yi") is not None else "—")
+            thin = " ⚠薄封" if (sf is not None and sf < 1.0) else ""
+            lines.append("| %s | %s | %s板 | %s | %s | %s |" % (
                 f.get("name"), f.get("kind_label"), _fmt(f.get("board_days")),
-                _fmt(f.get("pct"), "%"), (f.get("why") or "—").replace("|", "｜")))
+                _fmt(f.get("pct"), "%"), seal + thin, (f.get("why") or "—").replace("|", "｜")))
     for e in gate.get("focus_excluded") or []:
         lines.append("")
         lines.append("> 剔除 %s：%s" % (e.get("name"), e.get("excluded_reason")))
@@ -211,6 +251,7 @@ def build(date_str):
         out += sec_market(gate, date_str)
     out += sec_applied(applied, date_str)
     out += sec_account(bt, date_str)
+    out += sec_shadow(date_str)
     if gate:
         out += sec_tomorrow(gate)
     out += sec_files(date_str)

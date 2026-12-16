@@ -56,15 +56,33 @@ except ImportError:
 if requests is not None:
     try:
         from curl_cffi import requests as _cr
+        try:
+            from curl_cffi.const import CurlHttpVersion as _CHV
+        except ImportError:
+            _CHV = None
 
         _orig_get = requests.get
+        _state = {"cr_broken": False}
 
         def _get_by_host(url, *a, **kw):
             if "eastmoney.com" in url:
                 kw.pop("proxies", None)
                 kw.pop("verify", None)
                 kw.setdefault("timeout", 10)
-                return _cr.get(url, *a, impersonate="chrome", **kw)
+                if not _state["cr_broken"]:
+                    # 2026-12-16 晚实测：东财对 HTTP/2 频繁 curl(92) stream reset，
+                    # 固定 HTTP/1.1；若 curl_cffi 仍断连则回退原生 requests。
+                    if _CHV is not None:
+                        kw.setdefault("http_version", _CHV.V1_1)
+                    try:
+                        return _cr.get(url, *a, impersonate="chrome", **kw)
+                    except Exception as e:
+                        _state["cr_broken"] = True
+                        print("[WARN] curl_cffi 断连（%s）→ 本进程东财接口改走原生 requests"
+                              % str(e)[:50])
+                native_kw = {k: v for k, v in kw.items()
+                             if k in ("headers", "params", "timeout", "cookies")}
+                return _orig_get(url, *a, **native_kw)
             return _orig_get(url, *a, **kw)
 
         requests.get = _get_by_host
@@ -288,11 +306,38 @@ def fetch_zt_pool(date_str):
         ladders.setdefault(r["boards"], []).append(r)
     prev = ak.stock_zt_pool_previous_em(date=date_str.replace("-", ""))
     prev_pcts = [float(p) for p in prev["涨跌幅"].dropna()]
+
+    # 2026-12-16：晋级/断板必须写进复盘。今天中旗新材昨日 2 板、今日摸 3 板后炸开
+    # 收 +4.01%，空间高度断在 3 板 —— 原复盘只写"3 板 1 只"，把这个信号整个漏掉了。
+    sealed_codes = {r["code"] for r in rows}
+    zb_codes = set()
+    try:
+        zbf = ak.stock_zt_pool_zbgc_em(date=date_str.replace("-", ""))
+        zb_codes = {_norm_code(c) for c in zbf["代码"]}
+    except Exception:
+        zb_codes = set()
+    prev_rows, broken_high = [], []
+    for _, p in prev.iterrows():
+        try:
+            pr = {"code": _norm_code(p["代码"]), "name": str(p["名称"]),
+                  "pct": float(p["涨跌幅"]),
+                  "prev_boards": int(p.get("昨日连板数") or 1)}
+        except Exception:
+            continue
+        prev_rows.append(pr)
+        pr["sealed_today"] = pr["code"] in sealed_codes
+        pr["touched_today"] = pr["code"] in zb_codes
+        if pr["prev_boards"] >= 2 and not pr["sealed_today"]:
+            broken_high.append(pr)
+    broken_high.sort(key=lambda x: (-x["prev_boards"], x["pct"]))
+    promoted = [r for r in prev_rows if r.get("sealed_today")]
     return {"count": len(rows),
             "ladders": {k: sorted(v, key=lambda x: -x["seal_亿"])
                         for k, v in sorted(ladders.items(), reverse=True)},
             "max_board": max((r["boards"] for r in rows), default=0),
-            "prev_zt_avg_pct": sum(prev_pcts) / len(prev_pcts) if prev_pcts else None}
+            "prev_zt_avg_pct": sum(prev_pcts) / len(prev_pcts) if prev_pcts else None,
+            "prev_total": len(prev_rows), "promoted": len(promoted),
+            "broken_high": broken_high[:6]}
 
 
 # ---------------------------------------------------------------- 今日派单票（竞价复核名单）
@@ -333,6 +378,24 @@ def build_battle_plan(date_str, next_date, indices, lhb, stock_flow, sector_flow
                       zt, order_picks, focus):
     """规则透明的盯盘票清单。选票规则全部写死、可解释，n 小防灌水。"""
     picks, seen = [], set()
+    hard = bool((focus or {}).get("hard_block"))
+    prem = (zt or {}).get("prev_zt_avg_pct")
+    weak_premium = prem is not None and prem < 1.0
+
+    def _plan(default, pct=None, turnover=None, low_buy=True):
+        """2026-12-16 修：原来所有票共用「高开 2~5% 放量承接可低吸」一句模板，
+        凡拓数创昨日 -9.88% 也照给买点、昨日涨停溢价仅 0.44% 也照给买点。
+        现在按 闸门 > 个股大面 > 天量分歧 > 市场溢价 逐级收口。"""
+        if hard:
+            return "⛔ 退潮硬阻断：只观察不开仓，竞价弱直接删自选"
+        if pct is not None and pct <= -5:
+            return ("昨日 %+.1f%% 大面：不接飞刀，只有高开站稳昨收且放量才重评，否则删自选"
+                    % pct)
+        if (turnover or 0) >= 25:
+            return "换手 %.0f%% 天量分歧：不追不低吸，缩量企稳再评" % turnover
+        if weak_premium and low_buy:
+            return "昨日涨停溢价仅 %.2f%%（<1%%）：低吸胜率低，只看不买" % prem
+        return default
 
     def add(code, name, tag, thesis, plan, source_weight):
         code = _norm_code(code)
@@ -348,7 +411,8 @@ def build_battle_plan(date_str, next_date, indices, lhb, stock_flow, sector_flow
             continue
         add(r["code"], r["name"], "龙虎榜净买",
             "净买 %s｜换手 %.0f%%｜%s" % (_fmt_yi(r["netbuy"]), r["turnover"], r["read"]),
-            "竞价高开 2~5% 放量承接 → 可轻仓低吸；高开 >7% 或低开破昨收 → 放弃",
+            _plan("竞价高开 2~5% 放量承接 → 可轻仓低吸；高开 >7% 或低开破昨收 → 放弃",
+                  pct=r.get("pct"), turnover=r.get("turnover")),
             3)
         if len([p for p in picks if p["tag"] == "龙虎榜净买"]) >= 4:
             break
@@ -361,7 +425,8 @@ def build_battle_plan(date_str, next_date, indices, lhb, stock_flow, sector_flow
         tag = "主力净流入" + ("·板块共振" if r["name"] in sector_in_names else "")
         add(r["code"], r["name"], tag,
             "主力净流入 %.2f亿（占比 %.1f%%）｜涨 %.1f%%" % (r["main_yi"], r["main_pct"], r["pct"]),
-            "不追高：竞价平开~小高开回踩不破均价 → 分批；跌破昨收 −2% → 放弃",
+            _plan("不追高：竞价平开~小高开回踩不破均价 → 分批；跌破昨收 −2% → 放弃",
+                  pct=r.get("pct"), turnover=r.get("turnover")),
             2)
         if len([p for p in picks if p["tag"].startswith("主力净流入")]) >= 3:
             break
@@ -370,14 +435,16 @@ def build_battle_plan(date_str, next_date, indices, lhb, stock_flow, sector_flow
     for p in order_picks:
         add(p["code"], p["name"], "今日建议·竞价复核",
             "今日 %s 建议价 %.2f，用户未成交" % (p["stage"], p["price"] or 0),
-            "竞价强承接（高开 1~4% 且量能齐）→ 按打板/低吸规则重评；弱开 → 观察",
+            _plan("竞价强承接（高开 1~4% 且量能齐）→ 按打板/低吸规则重评；弱开 → 观察",
+                  pct=p.get("pct"), turnover=p.get("turnover"), low_buy=False),
             1)
 
     # 4) 闸门焦点池可成交票（明日 15:35 闸门为准，此处只列风向标）
     for f in (focus.get("focus") or [])[:4]:
         add(f["code"], f["name"], "复盘重点",
             "%d 板风向标｜%s" % (f.get("board_days") or 1, f["why"]),
-            "一字不可成交只作情绪标尺；非一字换手接力看竞价承接",
+            _plan("一字不可成交只作情绪标尺；非一字换手接力看竞价承接",
+                  low_buy=False),
             1)
 
     plan = {
@@ -520,9 +587,24 @@ def render_md(date_str, next_date, indices, mkt_flow, sector_flow, stock_flow,
             def _t(s):
                 s = s.zfill(6)
                 return s[:2] + ":" + s[2:4]
-            L.append("- **%d 板（%d 只）**：%s" % (b, len(rows), "、".join(
+            line = "- **%d 板（%d 只）**：%s" % (b, len(rows), "、".join(
                 "%s(封%.1f亿/%s/%d次炸)" % (r["name"], r["seal_亿"], _t(r["first_time"]), r["breaks"])
-                for r in rows[:6])))
+                for r in rows[:6]))
+            if len(rows) > 6:
+                line += "；其余 %d 只：%s" % (len(rows) - 6,
+                                            "、".join(r["name"] for r in rows[6:]))
+            L.append(line)
+
+        # 晋级率 + 高位断板（空间高度是否上台阶）
+        if zt.get("prev_total"):
+            L.append("- **晋级与断板**：昨日涨停 %d 只 → 今日再封 %d 只（晋级率 %.0f%%）。" % (
+                zt["prev_total"], zt["promoted"],
+                zt["promoted"] / zt["prev_total"] * 100))
+        for r in zt.get("broken_high") or []:
+            touch = "，今日曾封板后炸开" if r.get("touched_today") else "，今日未再封板"
+            L.append("- ⚠ **空间断板**：%s（昨日 %d 板）今日收 %+.2f%%%s → "
+                     "高度未能上台阶，接力难度加大。" % (
+                         r["name"], r["prev_boards"], r["pct"], touch))
 
     # 7 焦点池
     L.append("\n## 七、复盘焦点池（今日收盘闸门口径 asof=%s · %s）\n" % (

@@ -458,8 +458,14 @@ def wind_vane(md):
                 "diverge": "若开板 → 情绪转弱信号，立即下调全市场仓位预期",
                 "weak": "低开/炸板 → 空间高度终结，主线大概率同步退潮",
             }
+        # 2026-12-16：焦点池必须带封单厚度。今天复盘把电科芯片（封单 0.11 亿/占流通 0.07%）
+        # 列进"换手接力"，却漏了封单占流通 11.3% 的广宇集团 —— 只按成交额排序必然这样。
+        fund = float(p.get("fund_yi") or 0)
+        mv = float(p.get("mv_yi") or 0)
+        seal_flow = round(fund / mv * 100, 2) if (src == "zt" and mv > 0) else None
         seen.add(code)
         pool.append({
+            "seal_flow_pct": seal_flow,
             "kind": kind, "kind_label": kind_label, "src": src,
             "one_word": one_word,
             "code": code, "name": p.get("name"), "industry": p.get("industry"),
@@ -476,30 +482,42 @@ def wind_vane(md):
         mx = max((p.get("lianban") or 1) for p in zt)
         for p in [x for x in zt if (x.get("lianban") or 1) == mx][:1]:
             add("space", "空间龙头", p,
-                f"{mx} 板空间高度，市场情绪最强载体；封单 {p.get('fund_yi')} 亿",
+                f"{mx} 板空间高度，市场情绪最强载体；封单 {p.get('fund_yi')} 亿"
+                f"/占流通 {(p.get('fund_yi') or 0) / (p.get('mv_yi') or 1) * 100:.2f}%",
                 {"strong": "高开抢筹并快速封板 → 持有，只减不加",
                  "diverge": "平开震荡/反复开板 → 减半兑现，不加仓",
                  "weak": "低开或破前日均价 → 清仓，龙头破位即板块退潮"})
 
     # 类别 2：率先封板先锋（首封最早，剔除缩量一字）
-    early = sorted([p for p in zt if (p.get("amount_yi") or 0) >= 0.5],
+    # 2026-12-16 修：注释一直写"剔除缩量一字"，代码却没剔。结果 09:25 的一字板
+    # （千里科技等）把 early[:3] 占满，真正的换手先锋国光电器（09:30、封单占流通 3.76%）
+    # 被挤出先锋池。一字板不可成交，只该当情绪标尺，不该占先锋名额。
+    early = sorted([p for p in zt if (p.get("amount_yi") or 0) >= 0.5
+                    and not _is_one_word(p)],
                    key=lambda x: str(x.get("first_time") or "999999"))[:3]
     for p in early:
         if (p.get("lianban") or 1) == 1:
             add("pioneer", "率先封板先锋", p,
-                f"首封 {_mmss(p.get('first_time'))}，早盘主动做多意愿最强",
+                f"首封 {_mmss(p.get('first_time'))}，早盘主动做多意愿最强 · "
+                f"封单 {p.get('fund_yi')} 亿/占流通 "
+                f"{(p.get('fund_yi') or 0) / (p.get('mv_yi') or 1) * 100:.2f}%",
                 {"strong": "竞价高开 >2% 且 15 分钟内再封 → 打板或持有",
                  "diverge": "竞价平开、首封时间明显后移 → 只观察，不追",
                  "weak": "竞价低开 >3% → 放弃，先锋转弱即情绪转弱"})
 
-    # 类别 3：换手接力候选（2-4 板 + 有量 + 换手适中）
-    for p in sorted([x for x in zt if 2 <= (x.get("lianban") or 1) <= 4],
-                    key=lambda x: -(x.get("amount_yi") or 0))[:3]:
+    # 类别 3：换手接力候选（2-4 板 + 有量 + 换手适中 + **封单够厚**）
+    # 2026-12-16 改排序键：原来按成交额降序，结果 20 亿成交、封单只占流通 0.87% 的
+    # 兆威机电排第一；真正的接力质量看"封单占流通"，<1% 的薄封票直接不进接力池。
+    def _sf(x):
+        mv = float(x.get("mv_yi") or 0)
+        return (float(x.get("fund_yi") or 0) / mv * 100) if mv > 0 else 0.0
+    relay_pool = [x for x in zt if 2 <= (x.get("lianban") or 1) <= 4 and _sf(x) >= 1.0]
+    for p in sorted(relay_pool, key=lambda x: (-_sf(x), -(x.get("amount_yi") or 0)))[:3]:
         to = p.get("turnover") or 0
         if 4 <= to <= 30:
             add("relay", "换手接力", p,
-                f"{p.get('lianban')} 板 · 换手 {to}% · 成交 {p.get('amount_yi')} 亿，"
-                f"有量能承接（非一字板可参与）",
+                f"{p.get('lianban')} 板 · 换手 {to}% · 成交 {p.get('amount_yi')} 亿 · "
+                f"封单 {p.get('fund_yi')} 亿/占流通 {_sf(p):.2f}%，有量能承接（非一字板可参与）",
                 {"strong": "放量高开直接接力 → 打板，止损设当日均价",
                  "diverge": "平开缩量 → 低吸均价线附近，破均价减半",
                  "weak": "低开破前收 → 不参与，接力失败通常连板结束"})
@@ -514,13 +532,15 @@ def wind_vane(md):
              "weak": "持续走弱破均价 → 坚决不参与，反包失败即杀跌"},
             src="zb")
 
-    # 类别 5：低位首板（1 板 + 中小市值 + 换手充分）
+    # 类别 5：低位首板（1 板 + 中小市值 + 换手充分 + 封单不能薄）
+    # 2026-12-16：与 pulse 的薄封闸同口径（<1% 不进池）。二六三封单占流通 0.97%、
+    # 换手 35% 天量，这种尾盘偷袭板不该进明日焦点池。
     for p in sorted([x for x in zt if (x.get("lianban") or 1) == 1 and
-                     (x.get("mv_yi") or 0) <= 200],
+                     (x.get("mv_yi") or 0) <= 200 and _sf(x) >= 1.0],
                     key=lambda x: -(x.get("turnover") or 0))[:2]:
         add("lowstart", "低位首板", p,
-            f"首板 · 流通市值 {p.get('mv_yi')} 亿 · 换手 {p.get('turnover')}%，"
-            f"低位启动空间大",
+            f"首板 · 流通市值 {p.get('mv_yi')} 亿 · 换手 {p.get('turnover')}% · "
+            f"封单占流通 {_sf(p):.2f}%，低位启动空间大",
             {"strong": "高开 >3% 且量能同步放大 → 小仓打板",
              "diverge": "平开缩量 → 观察题材纵深，不追",
              "weak": "低开破前收 → 放弃（首板失败多为炮灰）"})

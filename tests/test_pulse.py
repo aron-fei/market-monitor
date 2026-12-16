@@ -43,10 +43,29 @@ class TestVerdict:
         out = pulse.build(_snap(*rows), g)
         assert out["items"][0]["verdict"] != "可打"
 
-    def test_broken_board_waits_reseal(self):
-        rows = [_zt(zb=2)]
+    def test_broken_but_resealed_is_reseal_not_waiting(self):
+        """已经封回来的票不能还写「等回封」——2026-12-16 兆威机电回封了界面仍提示等回封。"""
+        rows = [_zt(zb=2, fund=2.4)]
         out = pulse.build(_snap(*rows), [_theme("某题材", ["000001"], count=5)])
-        assert out["items"][0]["verdict"] == "等回封"
+        it = out["items"][0]
+        assert it["verdict"] == "回封"
+        assert "已回封" in it["reason"]
+
+    def test_reopen_without_seal_waits_reseal(self):
+        """封单为 0（正在炸板中）才是真正的「等回封」。"""
+        rows = [_zt(zb=1, fund=0.0)]
+        out = pulse.build(_snap(*rows), [_theme("某题材", ["000001"], count=5)])
+        it = out["items"][0]
+        assert it["verdict"] == "等回封"
+        assert "待回封" in it["reason"]
+
+    def test_repeated_break_gives_up(self):
+        """炸板 ≥3 次还在板上 = 反复破板，直接放弃（双环传动 13 次那种）。"""
+        rows = [_zt(zb=13, fund=0.6)]
+        out = pulse.build(_snap(*rows), [_theme("某题材", ["000001"], count=5)])
+        it = out["items"][0]
+        assert it["verdict"] == "放弃"
+        assert "反复破板" in it["reason"]
 
     def test_high_board_never_buy(self):
         rows = [_zt(lb=6)]

@@ -34,6 +34,7 @@ SCORE_BUY = 70
 SCORE_WATCH = 52
 MIN_THEME_ZT = 3               # 题材内至少 3 家涨停才算共振
 MIN_BREAK_SEC = 45             # 破板持续 ≥45s 才算一次真炸板（剔掉单跳抖动）
+MAX_ZB_ABANDON = 3             # 炸板 ≥3 次还在板上 = 反复破板，直接放弃（不再标"等回封"）
 
 
 def _f(v, d=0.0):
@@ -325,10 +326,15 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
         # ---- 决策 ----
         ft = _mmss(s.get("first_time"))
         zb = max(qd["zb_times"], int(ev_zb.get(code) or 0))
+        # 现在到底封没封：涨停池里的行都带封单，炸板中封单为 0（2026-12-16）
+        # 之前不看这个状态，只要历史上炸过一次就永久写"等回封"，回封之后还挂着"等回封"，用户直接看懵
+        sealed_now = bool(qd["fund_yi"])
         if lb >= TOP_BOARD_SKIP:
             verdict = "高位不追"
+        elif zb >= MAX_ZB_ABANDON and sealed_now:
+            verdict = "放弃"          # 反复破板：贴涨停价挂单等于接盘
         elif zb > 0:
-            verdict = "等回封"
+            verdict = "回封" if sealed_now else "等回封"
         elif score >= SCORE_BUY and lb <= 2 and ft and ft <= EARLY_SEAL:
             verdict = "可打"
         elif score >= SCORE_WATCH:
@@ -348,7 +354,15 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
             bits.append(f"快讯 {news_n} 条" + (f"（{news_titles[0]}）" if news_titles else ""))
         if qd["fund_yi"]:
             bits.append(f"封单 {qd['fund_yi']:.2f}亿/成交 {qd['amt_yi']:.2f}亿")
-        bits.append(f"{_fmt_time(ft)}首封" + ("零炸板" if zb == 0 else f"炸{zb}次"))
+        bits.append(f"{_fmt_time(ft)}首封" + ("" if zb == 0 else f"炸{zb}次"))
+        if zb == 0:
+            bits.append("零炸板")
+        elif verdict == "回封":
+            bits.append("已回封")
+        elif verdict == "等回封":
+            bits.append("待回封")
+        elif verdict == "放弃" and zb >= MAX_ZB_ABANDON:
+            bits.append("反复破板")
         bits.append(role)
         if net_yi:
             bits.append(f"昨龙虎榜净买 {net_yi:.2f}亿" + (f"（{seat_read[:16]}）" if seat_read else ""))
@@ -419,6 +433,7 @@ def build(snap, groups_theme, groups_ind=None, heat=None, lhb=None,
         "items_total": len(items_all), "items_hidden": max(0, len(items_all) - len(items)),
         "counts": {"可打": sum(1 for x in items_all if x["verdict"] == "可打"),
                    "观察": sum(1 for x in items_all if x["verdict"] == "观察"),
+                   "回封": sum(1 for x in items_all if x["verdict"] == "回封"),
                    "等回封": sum(1 for x in items_all if x["verdict"] == "等回封"),
                    "放弃": sum(1 for x in items_all if x["verdict"] == "放弃"),
                    "高位不追": sum(1 for x in items_all if x["verdict"] == "高位不追")},

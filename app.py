@@ -2384,6 +2384,9 @@ def api_pulse():
         payload["items_total"] = len(payload.get("items") or [])
         if len(payload.get("items") or []) > 12:
             payload["items"] = payload["items"][:12]   # 前端仍只展示前 12，全量已进缓存
+            # 截断后必须重算 hidden：此前 build 按全量算出 hidden=0，截断后界面就说
+            # "另有 0 只未展示"，实际有 20 只没露脸，用户想核价都没地方点（2026-12-16）
+            payload["items_hidden"] = max(0, payload["items_total"] - len(payload["items"]))
         return jsonify(payload)
     except Exception as e:
         return jsonify({"error": f"{type(e).__name__}: {e}",

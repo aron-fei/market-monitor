@@ -119,8 +119,8 @@ def test_auction_reopen_noise_is_ignored(tmp_path):
     assert pulse.load_zb_from_events(day=day, data_dir=str(tmp_path)) == {}
 
 
-def test_zb_override_makes_sealed_stock_wait_for_reseal():
-    """快照说零炸板、事件流说炸过 → 必须判「等回封」而不是「放弃」。"""
+def test_zb_override_makes_sealed_stock_marked_reseal():
+    """快照说零炸板、事件流说炸过 → 现在已封回来，必须判「回封」而不是「放弃」或「等回封」。"""
     rows = [{"code": "003021", "name": "兆威机电", "lianban": 1, "zb_times": 0,
              "price": 109.87, "first_time": "093100", "industry": "汽车零部件",
              "fund_yi": 0.5, "amount_yi": 19.87}]
@@ -135,8 +135,8 @@ def test_zb_override_makes_sealed_stock_wait_for_reseal():
 
     item = out["items"][0]
     assert item["zb_times"] == 1
-    assert item["verdict"] == "等回封"
-    assert "炸1次" in item["reason"]
+    assert item["verdict"] == "回封"
+    assert "炸1次" in item["reason"] and "已回封" in item["reason"]
 
 
 def test_counts_use_full_set_not_truncated_page():
@@ -147,7 +147,7 @@ def test_counts_use_full_set_not_truncated_page():
         row = {"code": code, "name": f"票{i}", "lianban": 1, "zb_times": 0,
                "price": 10.0, "first_time": "093000", "industry": "未分类",
                "fund_yi": 2.0, "amount_yi": 10.0}
-        if i in (12, 13):          # 排在最后的这两只才是「等回封」
+        if i in (12, 13):          # 排在最后的这两只才是「回封」
             row["zb_times"] = 1
             row["fund_yi"] = 0.01  # 封单薄 → 分数低 → 必然被截断掉
         rows.append(row)
@@ -155,5 +155,5 @@ def test_counts_use_full_set_not_truncated_page():
     out = pulse.build({"zt_pool_all": rows}, [], top=12)
     assert len(out["items"]) == 12
     assert out["items_total"] == 14
-    assert out["counts"]["等回封"] == 2
+    assert out["counts"]["回封"] == 2
     assert sum(out["counts"].values()) == 14

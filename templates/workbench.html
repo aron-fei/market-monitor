@@ -1071,6 +1071,7 @@
   .v-buy { background: #ffebe9; color: #cf222e; }
   .v-watch { background: #fff8c5; color: #9a6700; }
   .v-wait { background: #ddf4ff; color: #0969da; }
+  .v-rb { background: #fbefff; color: #8250df; }
   .v-skip { background: #eaeef2; color: #57606a; }
   .pulse-name { font-weight: 700; }
   .pulse-theme { color: #0969da; font-size: 10.5px; margin-left: 8px; }
@@ -1977,7 +1978,7 @@
             </div>
             <div class="sp-card sp-card-pulse" id="pulse-card" data-page-node-id="pulseCard01">
               <div class="hd">🎯 盘中指令台 <span class="n" id="pulse-n">--</span>
-                <span class="fb-l2-tip">涨停 → 归因（题材 / 快讯 / 龙虎榜）→ 结论（可打 / 观察 / 等回封）· 30s 刷新</span></div>
+                <span class="fb-l2-tip">涨停 → 归因（题材 / 快讯 / 龙虎榜）→ 结论（可打 / 观察 / 回封 / 等回封）· 30s 刷新</span></div>
               <div id="pulse-body"><div class="empty-tip" style="padding:10px">加载中…</div></div>
             </div>
             <div class="sp-card sp-card-fb" data-page-node-id="spCardFB">
@@ -4074,7 +4075,7 @@ function fbScoreCls(v) { return Number(v) >= 80 ? 'fb-score hot' : 'fb-score'; }
   const body = document.getElementById('pulse-body');
   if (!body) return;
   const nEl = document.getElementById('pulse-n');
-  const VC = {'可打':'v-buy','观察':'v-watch','等回封':'v-wait'};
+  const VC = {'可打':'v-buy','观察':'v-watch','回封':'v-rb','等回封':'v-wait'};
   const AC = {'清仓':'a-clear','减半':'a-half','收紧持有':'a-tight','持有':'a-hold'};
   const _pulseSaid = {};     // code|verdict → 1，当天只播一次
   const _pulseVoiceAt = {};  // code|verdict → 首次播报时刻（面板上显示"xx:xx播"）
@@ -4161,6 +4162,7 @@ function fbScoreCls(v) { return Number(v) >= 80 ? 'fb-score hot' : 'fb-score'; }
   function render(d){
     const c = d.counts || {};
     if (nEl) nEl.textContent = `涨停 ${d.zt || 0} · 可打 ${c['可打'] || 0} · 观察 ${c['观察'] || 0}`
+      + (c['回封'] ? ` · 回封 ${c['回封']}` : '')
       + (c['等回封'] ? ` · 等回封 ${c['等回封']}` : '')
       + (d.items_hidden ? ` · 另有 ${d.items_hidden} 只未展示` : '')
       + ` · 更新 ${d.ts || '--'}`;

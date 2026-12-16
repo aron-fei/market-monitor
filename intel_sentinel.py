@@ -90,6 +90,18 @@ THEME_TOP_N = 3             # 且本票在题材内涨幅前 3
 # ---- 复盘闸门（读 reports/trade_gate_current.json） ----
 GATE_FILE = REPORTS_DIR / "trade_gate_current.json"
 
+# 2026-12-16：挂钟时段硬闸。tick 原来只看 md.snapshot()["market_status"]，
+# 但快照是昨天收盘的旧值时，07:49 / 22:35 照样出单记账 —— 影子账本里那两笔
+# 「中国长城 成本10.0」「万科Ａ 成本8.0」的幽灵单就是这么来的（价格根本不是当时的价）。
+SESSION_HM = (915, 1505)      # 09:15 竞价 ~ 15:05 收盘后合账
+
+
+def in_session(now=None):
+    n = now or datetime.now()
+    hm = n.hour * 100 + n.minute
+    return SESSION_HM[0] <= hm <= SESSION_HM[1]
+
+
 # ---------------- 消息分级 ----------------
 _L3_KW = ("国务院", "国常会", "中央", "政治局", "总书记", "主席", "总理", "印发", "出台",
           "若干措施", "行动方案", "实施方案", "指导意见", "规划", "试点", "央行", "证监会",
@@ -1110,12 +1122,14 @@ class IntelSentinel:
                 if time.time() - last_fetch >= REFETCH_SEC:
                     self.refresh(md)
                     last_fetch = time.time()
-                self.sealed_tick(md)
+                if in_session():
+                    self.sealed_tick(md)
                 # 短线精灵事件流（2026-12-15）：每 30s 扫一轮涨停池状态机，
                 # 首封/炸板/回封各上报一次确认台评审。只记账不出单，出单仍走 sealed_tick。
                 try:
                     import zt_events
-                    zt_events.step(md)
+                    if in_session():
+                        zt_events.step(md)
                     # 分时反查（2026-12-16 E 项）：每 5 分钟给「今天封过、事件流零炸板」的票
                     # 拉一次分时，把采样漏掉的破板段补进事件流（每轮最多 6 只，滚着查完）
                     _hm2 = datetime.now().hour * 100 + datetime.now().minute
@@ -1145,7 +1159,8 @@ class IntelSentinel:
                         print("[shadow] 收盘合账完成")
                 except Exception as e:
                     print(f"[shadow] 记账异常: {type(e).__name__}: {e}")
-                self.tick(md)
+                if in_session():
+                    self.tick(md)
             except Exception as e:
                 print(f"[intel] 线程异常: {type(e).__name__}: {e}")
 

@@ -103,6 +103,53 @@ def quote(codes) -> dict:
     return out
 
 
+
+
+# ---------------- 样本有效性（2026-12-16：幽灵单隔离） ----------------
+SESSION_TS = ("09:15:00", "15:05:59")     # 与 intel_sentinel.SESSION_HM 同口径
+
+
+def _valid_row(r: dict) -> tuple:
+    """一条弹单/持仓是否可计入统计。返回 (是否有效, 原因)。
+
+    为什么要这道闸：账本里出现了 22:35 和 07:49 记的「中国长城 成本 10.0」
+    「万科Ａ 成本 8.0」——非交易时段、价格也根本不是当时的价（万科真实价 2.96）。
+    这两笔一笔 +29.2%、一笔 -63.6%，直接把"放弃组"的盈亏和胜率全部污染。
+    """
+    ts = str(r.get("ts") or r.get("open_ts") or "")
+    if not ts:
+        return False, "无时间戳"
+    if not (SESSION_TS[0] <= ts <= SESSION_TS[1]):
+        return False, f"非交易时段出单({ts})"
+    try:
+        if float(r.get("px") or 0) <= 0:
+            return False, "价格为 0"
+    except Exception:
+        return False, "价格非法"
+    return True, ""
+
+
+def quarantine(write: bool = True) -> int:
+    """把无效持仓/已结算单标成 status=invalid（不删除，留痕可复查）。返回隔离笔数。"""
+    book = _jd(BOOK, {}) or {}
+    trades = list(book.get("trades") or [])
+    n = 0
+    for t in trades:
+        if t.get("status") not in ("open", "closed", "control"):
+            continue
+        ok, why = _valid_row(t)
+        if not ok:
+            t["status"] = "invalid"
+            t["invalid_reason"] = why
+            n += 1
+    if n and write:
+        book["trades"] = trades
+        book["updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _js(BOOK, book)
+        print(f"[shadow] 隔离无效样本 {n} 笔（非交易时段/价格非法），不计入打分")
+    return n
+
+
 # ---------------- 记录 ----------------
 def record(code, name, px, lots, score=0.0, verdict="", level="", note="",
            source="confirm", day=None, ts=None) -> dict | None:
@@ -220,6 +267,10 @@ def sync(day: str | None = None) -> dict:
     used = sum(float(t.get("amount") or 0) for t in trades if t.get("open_date") == day and t.get("status") == "open")
     added = 0
     for r in pops:
+        ok, why = _valid_row(r)
+        if not ok:
+            print(f"[shadow] 跳过无效流水 {r.get('name')}({r.get('code')}): {why}")
+            continue
         key = (day, r.get("code"), r.get("source"))
         if key in have:
             continue
@@ -499,9 +550,15 @@ BANDS = [("放弃组 <52", 0, 52), ("52-60", 52, 60), ("60-70", 60, 70), ("70-80
 
 def scorecard(write: bool = True) -> str:
     book = _jd(BOOK, {}) or {}
-    trades = [t for t in (book.get("trades") or []) if t.get("status") == "closed"]
+    all_trades = list(book.get("trades") or [])
+    trades = [t for t in all_trades if t.get("status") == "closed"]
+    n_bad = len([t for t in all_trades if t.get("status") == "invalid"])
     lines = []
     lines.append(f"# 确认台质量打分 · 截至 {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+    lines.append("")
+    lines.append("结算口径：按策略卖点单给的价格成交（strategy_signal）。")
+    if n_bad:
+        lines.append(f"⚠️ 已隔离 {n_bad} 笔无效样本（非交易时段出单/价格非法），不计入下方统计。")
     lines.append("")
     if not trades:
         lines.append("还没有已结算的样本（按策略卖价结算，需等策略给出卖点）。")
@@ -558,6 +615,7 @@ def daily(day: str | None = None) -> dict:
     except Exception as e:
         print(f"[shadow] 补出卖点单失败: {type(e).__name__}: {e}")
     n = settle(day)
+    quarantine()
     scorecard()
     return {"collect": a, "backfill": b, "sync": s, "settle": n}
 

@@ -148,6 +148,13 @@ def sec_tomorrow(gate):
         lines.append("- ⛔ %s" % a)
     focus = gate.get("focus") or []
     if focus:
+        if gate.get("hard_block"):
+            # 2026-12-16 复盘自查：闸门 hard_block（最多 0 只、单票 0%）时，
+            # 下面这张表却写着"非一字板可参与"，等于一边禁开仓一边给买点。
+            # 这里把口径钉死：hard_block 期间焦点池只是观察池，不是开仓清单。
+            lines += ["", "> ⛔ **hard_block 生效中：下表只是观察池，不是开仓清单。**"
+                          "入选理由里的「可参与/可低吸」指形态，不代表明日可下单；"
+                          "只有逃生阀触发（实时温度 ≥60）且闸门降级后，才按 cap 轻仓试错。"]
         lines += ["", "| 标的 | 类型 | 连板 | 涨幅 | 入选理由 |", "|---|---|---|---|---|"]
         for f in focus:
             lines.append("| %s | %s | %s板 | %s | %s |" % (

@@ -112,3 +112,45 @@ def test_settle_later_falls_back_to_0940(book, monkeypatch):
     t = json.loads(book.read_text(encoding="utf-8"))["trades"][0]
     assert t["exit_px"] == 11.40 and t["exit_how"] == "fallback_0940"
     assert t["signal_px"] == 12.00              # 策略给的目标价留痕
+
+
+# ---------------- 幽灵单隔离（2026-12-16 复盘自查） ----------------
+def test_valid_row_rejects_off_hours():
+    """22:35 / 07:49 出的单不是真实交易时段的价，不能进统计。"""
+    assert sb._valid_row({"ts": "22:35:52", "px": 10.0})[0] is False
+    assert sb._valid_row({"ts": "07:49:55", "px": 8.0})[0] is False
+    assert sb._valid_row({"ts": "09:36:16", "px": 11.13})[0] is True
+    assert sb._valid_row({"ts": "14:50:00", "px": 2.77})[0] is True
+    assert sb._valid_row({"ts": "09:36:16", "px": 0})[0] is False
+
+
+def test_quarantine_marks_invalid_and_keeps_trace(book):
+    _put(book, [_trade()])
+    trades = json.loads(book.read_text(encoding="utf-8"))["trades"]
+    trades[0]["open_ts"] = "22:35:52"          # 幽灵单
+    _put(book, trades)
+    assert sb.quarantine() == 1
+    t = json.loads(book.read_text(encoding="utf-8"))["trades"][0]
+    assert t["status"] == "invalid" and "非交易时段" in t["invalid_reason"]
+    assert t["code"] == "002045"               # 不删除，留痕
+
+
+def test_scorecard_excludes_invalid(book, monkeypatch):
+    """打分卡只统计有效样本，并写明隔离了几笔。"""
+    good = _trade()
+    bad = dict(_trade(code="000002", px=8.0, lots=1), open_ts="07:49:55",
+               status="closed", pnl=-509.15, pnl_pct=-63.64, exit_px=2.96)
+    _put(book, [dict(good, status="closed", pnl=100.0, pnl_pct=0.9, exit_px=11.23), bad])
+    sb.quarantine()
+    out = sb.scorecard(write=False)
+    assert "样本 1 笔" in out and "已隔离 1 笔" in out
+    assert "-63.64%" not in out
+
+
+def test_intel_session_gate():
+    import intel_sentinel as I
+    from datetime import datetime as DT
+    assert I.in_session(DT(2026, 12, 16, 9, 25)) is True
+    assert I.in_session(DT(2026, 12, 16, 14, 50)) is True
+    assert I.in_session(DT(2026, 12, 15, 22, 35)) is False
+    assert I.in_session(DT(2026, 12, 16, 7, 49)) is False

@@ -416,13 +416,65 @@ def fetch_zt_pool(date_str):
             broken_high.append(pr)
     broken_high.sort(key=lambda x: (-x["prev_boards"], x["pct"]))
     promoted = [r for r in prev_rows if r.get("sealed_today")]
+    reasons = _fetch_reasons(date_str)
     return {"count": len(rows),
             "ladders": {k: sorted(v, key=lambda x: -x["seal_亿"])
                         for k, v in sorted(ladders.items(), reverse=True)},
             "max_board": max((r["boards"] for r in rows), default=0),
             "prev_zt_avg_pct": sum(prev_pcts) / len(prev_pcts) if prev_pcts else None,
             "prev_total": len(prev_rows), "promoted": len(promoted),
-            "broken_high": broken_high[:6], "source": zt_source}
+            "broken_high": broken_high[:6], "source": zt_source,
+            "reason_top": _reason_cluster(rows, reasons), "reasons": reasons}
+
+
+def _fetch_reasons(date_str):
+    """同花顺涨停原因（东财涨停池只有「所属行业」，没有原因）。取不到就空，不编。"""
+    try:
+        import zt_fallback as _zf
+        return {r["code"]: r["industry"]
+                for r in _zf.ths_limit_up(date_str.replace("-", ""), with_amount=False)
+                if r.get("industry")}
+    except Exception as e:
+        print("[WARN] 同花顺涨停原因取数失败：%s" % str(e)[:60])
+        return {}
+
+
+# 归因要归到「主线」，不能一字不差地照抄原因（否则人形机器人/灵巧手/宇树会被拆成三条线）
+_TAG_ALIAS = [
+    (("机器人", "灵巧手", "宇树", "丝杠", "减速器", "丝杠"), "人形机器人"),
+    (("航天", "卫星", "SAR", "火箭"), "商业航天"),
+    (("算力", "光模块", "CPO", "液冷", "AI服务器", "PCB"), "算力/光模块"),
+    (("锂", "固态电池", "钠电"), "锂电"),
+    (("光伏", "多晶硅", "硅料", "组件"), "光伏"),
+    (("汽车", "智能驾驶", "智驾", "车路"), "汽车/智驾"),
+    (("半导体", "芯片", "晶圆", "封测"), "半导体"),
+    (("AI应用", "AI眼镜", "多模态", "大模型", "智能体"), "AI应用"),
+    (("军工", "导弹", "无人机", "低空"), "军工/低空"),
+]
+
+
+def _norm_tag(tag):
+    for keys, name in _TAG_ALIAS:
+        for k in keys:
+            if k in tag:
+                return name
+    return tag
+
+
+def _reason_cluster(rows, reasons, top=6):
+    """按涨停原因主标签聚类：别人复盘写「机器人 5 家涨停」，这里给同一件事的实数。"""
+    if not reasons:
+        return []
+    cnt = {}
+    for r in rows:
+        why = reasons.get(r["code"])
+        if not why:
+            continue
+        main = str(why).split("+")[0].split("、")[0].strip()
+        if main:
+            cnt.setdefault(_norm_tag(main), []).append(r["name"])
+    return sorted(({"tag": k, "n": len(v), "names": v} for k, v in cnt.items()),
+                  key=lambda x: -x["n"])[:top]
 
 
 # ---------------------------------------------------------------- 今日派单票（竞价复核名单）
@@ -689,6 +741,10 @@ def render_md(date_str, next_date, indices, mkt_flow, sector_flow, stock_flow,
             L.append("- **晋级与断板**：昨日涨停 %d 只 → 今日再封 %d 只（晋级率 %.0f%%）。" % (
                 zt["prev_total"], zt["promoted"],
                 zt["promoted"] / zt["prev_total"] * 100))
+        if zt.get("reason_top"):
+            L.append("- **涨停归因（同花顺原因，按主标签聚类）**：%s" % "、".join(
+                "%s %d 只(%s)" % (x["tag"], x["n"], "/".join(x["names"][:3]))
+                for x in zt["reason_top"]))
         for r in zt.get("broken_high") or []:
             touch = "，今日曾封板后炸开" if r.get("touched_today") else "，今日未再封板"
             L.append("- ⚠ **空间断板**：%s（昨日 %d 板）今日收 %+.2f%%%s → "

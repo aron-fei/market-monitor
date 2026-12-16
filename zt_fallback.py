@@ -57,7 +57,7 @@ def _hhmmss(ts):
         return ""
 
 
-def ths_limit_up(date_compact):
+def ths_limit_up(date_compact, with_amount=True):
     """同花顺涨停池 → 东财兼容行（dict）。date_compact 形如 20261216。"""
     raw = json.loads(_get(_THS % date_compact) or "{}")
     data = raw.get("data") or {}
@@ -83,7 +83,8 @@ def ths_limit_up(date_compact):
             "degraded": True,
             "src": "ths",
         })
-    _fill_amount(rows)
+    if with_amount:
+        _fill_amount(rows)
     return rows
 
 

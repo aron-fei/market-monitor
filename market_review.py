@@ -370,12 +370,14 @@ def fetch_zt_pool(date_str):
         # 走通道池：东财 push2ex 断 → 同花顺涨停池（2026-12-16 已对表 32/32 一致）
         import zt_fallback
         _rows, _zch = zt_fallback.fetch_zt_rows(date_str.replace("-", ""))
+        reasons_pre = _fetch_reasons(date_str)
         rows = [{"code": _norm_code(r["code"]), "name": r["name"],
                  "pct": float(r["pct"]), "boards": int(r["lianban"]),
                  "first_time": str(r["first_time"]),
                  "seal_亿": float(r["fund_yi"]),
                  "breaks": int(r["break_count"]),
-                 "reason": str(r.get("industry") or "")[:16]}
+                 "reason": str(r.get("industry") or "")[:16],
+                 "reason_ths": (reasons_pre.get(r["code"]) or "")[:24]}
                 for r in _rows]
         zt_source = _zch
     except Exception as e:
@@ -624,7 +626,7 @@ def _max_board_name(zt):
 
 # ---------------------------------------------------------------- 渲染
 def render_md(date_str, next_date, indices, mkt_flow, sector_flow, stock_flow,
-              lhb, zt, order_picks, focus, plan):
+              lhb, zt, order_picks, focus, plan, highs_items=None, news_chain=None):
     L = []
     L.append("# A股盘后综合行情复盘 · %s\n" % date_str)
     L.append("> 龙虎榜档（17:35 后披露数据）+ 明日竞价作战计划。策略侧复盘见 recap_%s.md。\n" % date_str)
@@ -751,6 +753,56 @@ def render_md(date_str, next_date, indices, mkt_flow, sector_flow, stock_flow,
                      "高度未能上台阶，接力难度加大。" % (
                          r["name"], r["prev_boards"], r["pct"], touch))
 
+    # 6.5 今日创新高（对标别人复盘的「今日盘中创新高」）
+    L.append("\n**今日盘中创 %d 日新高**（腾讯最高价 vs 本地日K缓存，含冲高回落收绿的票）："
+             % (highs_items[0]["days"] if highs_items else 60))
+    if highs_items:
+        L.append("| 代码 | 名称 | 今日涨幅 | 今日最高 | 前高 | 前高日期 | 换手 | 备注 |")
+        L.append("|---|---|---|---|---|---|---|---|")
+        for x in highs_items[:15]:
+            L.append("| %s | %s | %+.2f%% | %.2f | %.2f | %s | %s | %s |" % (
+                x["code"], x["name"], x["pct"], x["high"], x["prev_high"],
+                x["prev_high_date"], ("%.1f%%" % x["turnover"]) if x.get("turnover") else "—",
+                "历史新高" if x.get("hist_new") else ""))
+        hist = [x for x in highs_items if x.get("hist_new")]
+        if hist:
+            L.append("\n其中历史新高 %d 只：%s。" % (
+                len(hist), "、".join(x["name"] for x in hist[:8])))
+    else:
+        L.append("- 今日无个股创新高（或无缓存数据，未用估算代替）。")
+
+    # 6.6 消息 → 受益链条（盘中兑现度 + 盘后次日预期）
+    L.append("\n**消息 → 受益链条**（快讯：东财/财联社/同花顺；关键词表：config.FB_THEME_KEYWORDS）\n")
+    if not news_chain:
+        L.append("- 快讯源不可用，本节留空（不编新闻）。")
+    elif not news_chain["intraday"] and not news_chain["after"]:
+        L.append("- 今日快讯窗口内无可归类条目。")
+    else:
+        if news_chain["intraday"]:
+            L.append("| 主线 | 盘中消息 | 今日该主线涨停 | 链条成员（龙头优先） | 结论 |")
+            L.append("|---|---|---|---|---|")
+            for x in news_chain["intraday"]:
+                chain = "、".join(c["name"] for c in x["chain"][:4]) or "—"
+                verdict = ("已被交易（%d 只涨停：%s）" % (x["zt_n"], "、".join(x["zt_names"][:3]))
+                           if x["traded"] else "今日未交易")
+                L.append("| %s | %d 条 | %s | %s | %s |" % (
+                    x["theme"], x["n_news"],
+                    ("%d 只" % x["zt_n"]) if x["zt_n"] else "0", chain, verdict))
+        else:
+            L.append("- 盘中窗口（09:15–15:10）暂无归档快讯：接口每次只回最近约 200 条，"
+                     "盘后拉不到全天。已加盘中归档线程，从次日起该窗口为全天真实数据。")
+        if news_chain["after"]:
+            L.append("\n**盘后消息 → 次日预期**（消息落在哪条线、这条线今天是否已走强）\n")
+            L.append("| 主线 | 盘后消息 | 今日已涨停 | 链条成员 | 次日意味 |")
+            L.append("|---|---|---|---|---|")
+            for x in news_chain["after"][:8]:
+                chain = "、".join(c["name"] for c in x["chain"][:4]) or "—"
+                mean = ("主线今天已走强，次日看能否加速" if x["traded"]
+                        else "主线今天没动，注意是否新方向")
+                L.append("| %s | %d 条（例：%s） | %s | %s | %s |" % (
+                    x["theme"], x["n_news"], (x["titles"][0] or "")[:34],
+                    ("%d 只" % x["zt_n"]) if x["zt_n"] else "0", chain, mean))
+
     # 7 焦点池
     L.append("\n## 七、复盘焦点池（今日收盘闸门口径 asof=%s · %s）\n" % (
         focus.get("asof", "—"), focus.get("stage", "—")))
@@ -824,12 +876,44 @@ def main():
         next_date = next_trade_date(date_str)
     except Exception:
         next_date = ( _dt.date.fromisoformat(date_str) + _dt.timedelta(days=1)).strftime("%Y-%m-%d")
+    print("[6.5] 今日创新高…")
+    highs_items = None
+    try:
+        import highs as _highs
+        import data_fetcher as _dfm
+        _snap = _dfm.MarketData()._fetch_tencent_full_market()
+        highs_items = _highs.scan(_snap, date_str)
+        print("  命中 %d 只（口径 %s）" % (len(highs_items),
+                                     highs_items[0]["days"] if highs_items else 60))
+    except Exception as e:
+        print("  [warn] 新高扫描失败（不估算）：%s" % str(e)[:90])
+
+    print("[6.6] 消息 → 受益链条…")
+    news_chain_data = None
+    try:
+        import news_chain as _ncl
+        _flat = []
+        if "_error" not in zt:
+            for _b in (zt.get("ladders") or {}).values():
+                for r in _b:
+                    _flat.append({"code": r["code"], "name": r["name"],
+                                  "industry": r.get("reason", ""),
+                                  "reason_ths": r.get("reason_ths", ""),
+                                  "stat": r.get("stat", "")})
+        news_chain_data = _ncl.build(date_str, _flat)
+        print("  盘中 %d 条 / 盘后 %d 条" % (
+            news_chain_data["meta"]["intraday_items"],
+            news_chain_data["meta"]["after_items"]))
+    except Exception as e:
+        print("  [warn] 消息链条失败（不编新闻）：%s" % str(e)[:90])
+
     print("[7/8] 构造作战计划…")
     plan = build_battle_plan(date_str, next_date, indices, lhb, stock_flow,
                              sector_flow, zt, order_picks, focus)
     print("[8/8] 渲染…")
     md = render_md(date_str, next_date, indices, mkt_flow, sector_flow,
-                   stock_flow, lhb, zt, order_picks, focus, plan)
+                   stock_flow, lhb, zt, order_picks, focus, plan,
+                   highs_items=highs_items, news_chain=news_chain_data)
 
     md_path = os.path.join(REPORTS_DIR, "market_review_%s.md" % date_str)
     with open(md_path, "w", encoding="utf-8") as f:

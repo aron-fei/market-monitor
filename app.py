@@ -629,9 +629,32 @@ def _evo_close_worker():
         time.sleep(300)
 
 
+def _news_archive_worker():
+    """盘中每 10 分钟把当日快讯归档一次（2026-12-16）。
+
+    为什么必须有：快讯接口每次只回最近约 200 条，盘后 23 点再拉，全天盘中消息
+    早就被挤掉了 —— 复盘的「今日盘中热议」就会是空的。归档下来才能次日对照「消息
+    有没有被市场买单」。只写 data/news_archive/，不碰任何交易通道。
+    """
+    import time as _t
+    from datetime import datetime as _dtm
+    while True:
+        try:
+            h = _dtm.now()
+            if h.weekday() < 5 and (9, 10) <= (h.hour, h.minute) <= (15, 20):
+                import news_chain
+                day = h.strftime("%Y-%m-%d")
+                news_chain.archive(news_chain._fetch_sources(), day)
+            _t.sleep(600)
+        except Exception as e:
+            log_util.quiet_warn("app.py:news_archive", e)
+            _t.sleep(300)
+
+
 def start_strategy():
     threading.Thread(target=_strategy_worker, name="strategy-v2", daemon=True).start()
     nc.start()
+    threading.Thread(target=_news_archive_worker, name="news-archive", daemon=True).start()
 
 
 sprite.instance().set_prev_zt_provider(_prev_zt_codes)

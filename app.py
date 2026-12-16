@@ -2239,6 +2239,21 @@ def api_zt_events():
         return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}", "events": []})
 
 
+@app.route("/api/channels")
+def api_channels():
+    """数据通道池健康（2026-12-16）：一条断了立刻切下一条，恢复后自动切回。
+
+    页面/复盘都能直接看到「当前用的是哪条通道、谁在熔断、上次失败原因」，
+    不用再猜数据到底来自东财还是备用源。
+    """
+    try:
+        import channel_pool as cp
+        return jsonify({"ok": True, "status": cp.status(),
+                        "events": cp.events()[-20:]})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)[:200]}), 500
+
+
 @app.route("/api/shadow")
 def api_shadow():
     """影子账本（2026-12-15 支线）：确认台弹过的每一单都按 50 万虚拟成交，次日结算，给确认台打分。

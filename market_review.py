@@ -105,6 +105,8 @@ try:
 except ImportError:
     ak = None
 
+import channel_pool as _cp
+
 
 def _fail(section, e):
     return {"_error": "%s: %s" % (type(e).__name__, str(e)[:120])}
@@ -238,24 +240,31 @@ def _sector_from_east():
             "concept_in": _top(df2, 5, False), "source": "东财 push2"}
 
 
+@_cp.register("sector_flow", "east", priority=10)
+def _sector_chan_east():
+    if ak is None:
+        raise RuntimeError("no akshare")
+    return _sector_from_east()
+
+
+@_cp.register("sector_flow", "sina", priority=20)
+def _sector_chan_sina():
+    import fund_flow_src as ff
+    ind = ff.sector_flow_sina("industry", num=100)
+    con = ff.sector_flow_sina("concept", num=100)
+    if not ind:
+        raise RuntimeError("新浪板块返回空")
+    ind.sort(key=lambda x: -x["main_yi"])
+    return {"in": ind[:10], "out": list(reversed(ind))[:5],
+            "concept_in": con[:5],
+            "source": "新浪（东财 push2 被封，口径为全单净额，数值比东财大单口径偏大）"}
+
+
 def fetch_sector_flow():
-    """东财优先，封禁期降级新浪。source 字段必须透传到报告，读者要能看出这是谁家的数。"""
-    if ak is not None:
-        try:
-            return _sector_from_east()
-        except Exception as e:
-            print("[WARN] 板块资金 东财不可用（%s）→ 降级新浪" % str(e)[:60])
+    """走通道池：东财坏了立刻切新浪，东财恢复自动切回。source 透传到报告。"""
     try:
-        import fund_flow_src as ff
-        ind = ff.sector_flow_sina("industry", num=100)
-        con = ff.sector_flow_sina("concept", num=100)
-        if not ind:
-            raise RuntimeError("新浪板块返回空")
-        ind.sort(key=lambda x: -x["main_yi"])
-        return {"in": ind[:10], "out": list(reversed(ind))[:5],
-                "concept_in": con[:5],
-                "source": "新浪（东财 push2 被封，口径为全单净额，数值比东财大单口径偏大）"}
-    except Exception as e:
+        return _cp.call("sector_flow")[0]
+    except _cp.PoolExhausted as e:
         return _fail("板块资金", e)
 
 
@@ -289,35 +298,42 @@ def _stock_from_east():
             "source": "东财 push2"}
 
 
-def fetch_stock_flow():
-    """东财优先，封禁期降级同花顺。同花顺「净额」是流入减流出（全单），比东财主力口径偏大。"""
-    if ak is not None:
-        try:
-            return _stock_from_east()
-        except Exception as e:
-            print("[WARN] 个股资金 东财不可用（%s）→ 降级同花顺" % str(e)[:60])
-    try:
-        import fund_flow_src as ff
-        rows = ff.stock_flow_ths(ak)
-        if not rows:
-            raise RuntimeError("同花顺个股资金返回空")
+@_cp.register("stock_flow", "east", priority=10)
+def _stock_chan_east():
+    if ak is None:
+        raise RuntimeError("no akshare")
+    return _stock_from_east()
 
-        def _pick(seq, n, max_pct=None):
-            out = []
-            for r in seq:
-                if max_pct is not None and r["pct"] > max_pct:
-                    continue
-                out.append({"code": r["code"], "name": r["name"], "close": r["close"],
-                            "pct": r["pct"], "main_yi": r["main_yi"],
-                            "main_pct": r["main_pct"]})
-                if len(out) >= n:
-                    break
-            return out
-        return {"in_top": _pick(rows, 12),
-                "absorbable": _pick(rows, 6, max_pct=7.0),
-                "out_top": _pick(list(reversed(rows)), 8),
-                "source": "同花顺（东财 push2 被封，净额为全单口径，比东财主力口径偏大）"}
-    except Exception as e:
+
+@_cp.register("stock_flow", "ths", priority=20)
+def _stock_chan_ths():
+    import fund_flow_src as ff
+    rows = ff.stock_flow_ths(ak)
+    if not rows:
+        raise RuntimeError("同花顺个股资金返回空")
+
+    def _pick(seq, n, max_pct=None):
+        out = []
+        for r in seq:
+            if max_pct is not None and r["pct"] > max_pct:
+                continue
+            out.append({"code": r["code"], "name": r["name"], "close": r["close"],
+                        "pct": r["pct"], "main_yi": r["main_yi"],
+                        "main_pct": r["main_pct"]})
+            if len(out) >= n:
+                break
+        return out
+    return {"in_top": _pick(rows, 12),
+            "absorbable": _pick(rows, 6, max_pct=7.0),
+            "out_top": _pick(list(reversed(rows)), 8),
+            "source": "同花顺（东财 push2 被封，净额为全单口径，比东财主力口径偏大）"}
+
+
+def fetch_stock_flow():
+    """走通道池：东财坏了立刻切同花顺，东财恢复自动切回。"""
+    try:
+        return _cp.call("stock_flow")[0]
+    except _cp.PoolExhausted as e:
         return _fail("个股资金", e)
 
 
@@ -350,19 +366,31 @@ def fetch_lhb(date_str):
 def fetch_zt_pool(date_str):
     if ak is None:
         return _fail("涨停梯队", "no akshare")
-    df = ak.stock_zt_pool_em(date=date_str.replace("-", ""))
-    rows = [{"code": _norm_code(r["代码"]), "name": r["名称"],
-             "pct": float(r["涨跌幅"]), "boards": int(r["连板数"]),
-             "first_time": str(r["首次封板时间"]),
-             "seal_亿": float(r.get("封板资金", 0)) / 1e8,
-             "breaks": int(r.get("炸板次数", 0)),
-             "reason": str(r.get("所属行业", ""))[:16]}
-            for _, r in df.iterrows()]
+    try:
+        # 走通道池：东财 push2ex 断 → 同花顺涨停池（2026-12-16 已对表 32/32 一致）
+        import zt_fallback
+        _rows, _zch = zt_fallback.fetch_zt_rows(date_str.replace("-", ""))
+        rows = [{"code": _norm_code(r["code"]), "name": r["name"],
+                 "pct": float(r["pct"]), "boards": int(r["lianban"]),
+                 "first_time": str(r["first_time"]),
+                 "seal_亿": float(r["fund_yi"]),
+                 "breaks": int(r["break_count"]),
+                 "reason": str(r.get("industry") or "")[:16]}
+                for r in _rows]
+        zt_source = _zch
+    except Exception as e:
+        return _fail("涨停梯队", e)
     ladders = {}
     for r in rows:
         ladders.setdefault(r["boards"], []).append(r)
-    prev = ak.stock_zt_pool_previous_em(date=date_str.replace("-", ""))
-    prev_pcts = [float(p) for p in prev["涨跌幅"].dropna()]
+    try:
+        prev = ak.stock_zt_pool_previous_em(date=date_str.replace("-", ""))
+        prev_pcts = [float(p) for p in prev["涨跌幅"].dropna()]
+    except Exception as e:      # 昨日涨停池独立降级，不能拖垮今日梯队
+        import pandas as _pd
+        prev = _pd.DataFrame()
+        prev_pcts = []
+        print("[WARN] 昨日涨停池取数失败：%s" % str(e)[:60])
 
     # 2026-12-16：晋级/断板必须写进复盘。今天中旗新材昨日 2 板、今日摸 3 板后炸开
     # 收 +4.01%，空间高度断在 3 板 —— 原复盘只写"3 板 1 只"，把这个信号整个漏掉了。
@@ -394,7 +422,7 @@ def fetch_zt_pool(date_str):
             "max_board": max((r["boards"] for r in rows), default=0),
             "prev_zt_avg_pct": sum(prev_pcts) / len(prev_pcts) if prev_pcts else None,
             "prev_total": len(prev_rows), "promoted": len(promoted),
-            "broken_high": broken_high[:6]}
+            "broken_high": broken_high[:6], "source": zt_source}
 
 
 # ---------------------------------------------------------------- 今日派单票（竞价复核名单）

@@ -33,6 +33,7 @@ TOP_BOARD_SKIP = 5             # 5 板及以上不再给"可打"
 SCORE_BUY = 70
 SCORE_WATCH = 52
 MIN_THEME_ZT = 3               # 题材内至少 3 家涨停才算共振
+MIN_BREAK_SEC = 45             # 破板持续 ≥45s 才算一次真炸板（剔掉单跳抖动）
 
 
 def _f(v, d=0.0):
@@ -135,13 +136,37 @@ def load_zb_from_events(day=None, data_dir=None):
         ev = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return {}
-    out = {}
+
+    def _sec(t):
+        t = re.sub(r"\D", "", str(t or ""))[:6]
+        if len(t) < 6:
+            return 0
+        return int(t[:2]) * 3600 + int(t[2:4]) * 60 + int(t[4:6])
+
+    out, opened = {}, {}
     for e in (ev.get("events") or []):
-        if not isinstance(e, dict) or e.get("kind") != "reopen":
+        if not isinstance(e, dict):
             continue
-        c = str(e.get("code") or "")
-        if c:
-            out[c] = out.get(c, 0) + 1
+        code, kind, ts = str(e.get("code") or ""), e.get("kind"), str(e.get("ts") or "")
+        if not code:
+            continue
+        # 只认连续竞价里的破板。竞价挂涨停又撤单（09:17–09:25）会被状态机记成 reopen，
+        # 今天 124 条 reopen 里有 63 条是这种噪声；全算进来，29 只涨停股有 16 只
+        # 会被打成「等回封」，「可打」通道直接归零。
+        if ts < "09:30:00" or ts > "14:57:00":
+            continue
+        if kind == "reopen":
+            opened.setdefault(code, ts)
+        elif kind in ("reseal", "first_seal") and code in opened:
+            # 还要再剔一层：快照抖动会让价格某一跳落到涨停价下方 1 分钱，
+            # 30 秒后又回来。这种一跳不算炸板——今天 43 段破板里有 15 段只有 30~31 秒。
+            # 真破板是能待住的：兆威 64 分钟、中京 60 秒。
+            if _sec(ts) - _sec(opened.pop(code)) >= MIN_BREAK_SEC:
+                out[code] = out.get(code, 0) + 1
+    # 查询时仍处破板状态的，只要破了 MIN_BREAK_SEC 就算一次
+    for code, t0 in opened.items():
+        if _sec(datetime.now().strftime("%H:%M:%S")) - _sec(t0) >= MIN_BREAK_SEC:
+            out[code] = out.get(code, 0) + 1
     return out
 
 

@@ -68,16 +68,55 @@ def test_zb_counts_from_event_stream(tmp_path):
     """事件流里的 reopen 逐次累计，快照写成 0 也不影响。"""
     day = "2026-12-16"
     ev = {"day": day, "events": [
-        {"code": "003021", "kind": "first_seal"},
-        {"code": "003021", "kind": "reopen"},
-        {"code": "003021", "kind": "reseal"},
-        {"code": "003021", "kind": "reopen"},
-        {"code": "002579", "kind": "reopen"},
+        {"code": "003021", "ts": "09:16:52", "kind": "first_seal"},
+        {"code": "003021", "ts": "09:20:33", "kind": "reopen"},   # 竞价撤单，不算炸板
+        {"code": "003021", "ts": "09:32:04", "kind": "reseal"},
+        {"code": "003021", "ts": "10:12:39", "kind": "reopen"},   # 真破板
+        {"code": "003021", "ts": "11:16:55", "kind": "reseal"},
+        {"code": "003021", "ts": "13:05:00", "kind": "reopen"},
+        {"code": "002579", "ts": "11:21:36", "kind": "reopen"},
     ]}
     (tmp_path / f"zt_events_{day}.json").write_text(
         json.dumps(ev, ensure_ascii=False), encoding="utf-8")
     got = pulse.load_zb_from_events(day=day, data_dir=str(tmp_path))
     assert got == {"003021": 2, "002579": 1}
+
+
+def test_single_tick_blip_is_not_a_break(tmp_path):
+    """价格某一跳落到涨停价下方 1 分、30 秒就回来 —— 不算炸板。
+
+    今天 43 段破板里有 15 段只有 30~31 秒。全算进来，可打通道会被噪声堵死。
+    """
+    day = "2026-12-16"
+    ev = {"day": day, "events": [
+        {"code": "002465", "ts": "09:40:00", "kind": "first_seal"},
+        {"code": "002465", "ts": "10:20:00", "kind": "reopen"},
+        {"code": "002465", "ts": "10:20:30", "kind": "reseal"},    # 30 秒，剔掉
+        {"code": "003021", "ts": "10:12:39", "kind": "reopen"},
+        {"code": "003021", "ts": "11:16:55", "kind": "reseal"},    # 3856 秒，算
+    ]}
+    (tmp_path / f"zt_events_{day}.json").write_text(
+        json.dumps(ev, ensure_ascii=False), encoding="utf-8")
+    got = pulse.load_zb_from_events(day=day, data_dir=str(tmp_path))
+    assert "002465" not in got
+    assert got["003021"] == 1
+
+
+def test_auction_reopen_noise_is_ignored(tmp_path):
+    """竞价里挂涨停又撤单会被记成 reopen，不能算炸板。
+
+    2026-12-16 当天 124 条 reopen 里 63 条是这种噪声。若照收，
+    29 只涨停股有 16 只被打成「等回封」，「可打」通道直接归零。
+    """
+    day = "2026-12-16"
+    ev = {"day": day, "events": [
+        {"code": "600877", "ts": "09:16:52", "kind": "first_seal"},
+        {"code": "600877", "ts": "09:25:15", "kind": "reopen"},
+        {"code": "600877", "ts": "09:51:25", "kind": "reseal"},
+    ]}
+    (tmp_path / f"zt_events_{day}.json").write_text(
+        json.dumps(ev, ensure_ascii=False), encoding="utf-8")
+    assert pulse.load_zb_from_events(day=day, data_dir=str(tmp_path)) == {}
 
 
 def test_zb_override_makes_sealed_stock_wait_for_reseal():

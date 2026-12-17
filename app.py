@@ -9,7 +9,7 @@ import log_util
 import v8_guard       # V8 并发保险丝：必须在任何线程起来之前装好，否则会随机猝死
 v8_guard.install()
 
-from flask import Flask, jsonify, render_template, request, redirect, url_for, send_file, g
+from flask import Flask, make_response, jsonify, render_template, request, redirect, url_for, send_file, g
 from flask.json.provider import DefaultJSONProvider
 from pathlib import Path
 import os
@@ -732,7 +732,12 @@ def index():
 
 @app.route("/workbench")
 def workbench():
-    return render_template("workbench.html", build_id=BUILD_ID)
+    # 2026-12-17：页面被浏览器缓存会看到旧卡片（旧价/旧手数，与接口数据对不上）。
+    # 确认台上是"照着数字下单"的地方，宁可每帧重取，也不让缓存糊弄人。
+    r = make_response(render_template("workbench.html", build_id=BUILD_ID))
+    r.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    r.headers["Pragma"] = "no-cache"
+    return r
 
 
 def _build_zt_board_groups(md_snap, brank_snap):
@@ -1758,8 +1763,22 @@ def _pulse_auto_confirm(payload):
     只在交易时段写（09:25–11:35 / 12:55–15:05，工作日），打板价 = trigger_price；
     同一票每天只自动写一次；写库仍要人工在确认台点「买入」。
     """
-    return pulse.auto_confirm(payload, build=intel_sentinel.build_confirm_items,
-                              seen=_PULSE_AUTO_SEEN)
+    # 2026-12-17：退潮硬阻断期间"可打"单也要落闸门口径（只登记 0 手 + 写明禁止开仓），
+    # 不能闸门说禁止开仓、确认台还递 30 手买单。
+    _g = {}
+    try:
+        _g = intel_sentinel.load_gate() or {}
+    except Exception:
+        _g = {}
+    _block = bool(_g.get("hard_block"))
+
+    def _build(**kw):
+        if _block:
+            kw["why"] = f"{kw.get('why','')}【闸门·{_g.get('stage') or '退潮'}·禁止开仓】"
+            kw["lots"] = 0
+        return intel_sentinel.build_confirm_items(**kw)
+
+    return pulse.auto_confirm(payload, build=_build, seen=_PULSE_AUTO_SEEN)
 
 
 @app.route("/api/evo")

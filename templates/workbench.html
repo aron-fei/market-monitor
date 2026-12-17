@@ -8577,6 +8577,13 @@ document.addEventListener('input', e => {
   const ls = parseInt(row.getAttribute('data-ls'), 10) || 100;
   const amtEl = row.querySelector('[data-amt]');
   if (amtEl) amtEl.textContent = '约 ¥' + fmt(px * lt * ls, 0);
+  // 2026-12-17：0 手单默认禁用买入，手填手数后必须能立刻解锁，否则"要硬买就填手数"是句空话
+  const slot = row.querySelector('[data-buy-slot]');
+  if (slot && !row.querySelector('button[data-act="buy"]') && px > 0 && lt > 0) {
+    const sym = slot.getAttribute('data-sym'), ix = slot.getAttribute('data-idx');
+    slot.innerHTML = `<button data-act="buy" data-idx="${ix}" data-sym="${sym}" style="padding:8px 14px;background:#1a7f37;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:12.5px;font-weight:600">✅ 买入</button>`;
+    slot.querySelector('button').onclick = () => _submitConfirm('buy', sym, 'buy', ix);
+  }
 });
 function pollConfirm() {
   // 2026-09-30（ADR-0038）：改为「先拉取、后判定」。原实现在「稍后再说」静默期内直接 return、
@@ -8925,9 +8932,16 @@ function _rowBuy(it, i) {
   const done = doneLots > 0;
   const donePx = Number(it.actual_price || 0);
   const st = done ? `<div style="margin-top:8px;font-size:11.5px;color:#1a7f37;font-weight:600">✔ 已确认买入 ${doneLots} 手 @ ¥${donePx || px}${doneLots !== sug ? `（建议 ${sug} 手，已改）` : ''} · 点「不买」可在写库前撤销</div>` : '';
+  // 2026-12-17：0 手 / 无价 = 这张单没法执行（指令台登记但仓位为 0，或价格缺失），
+  // 按钮直接禁用并说明原因，不再让用户点下去报错。
+  const buyable = sug > 0 && px > 0;
+  const zeroTip = buyable ? '' : `<div style="margin-top:6px;font-size:11.5px;color:#9a6700;background:#fff8e5;border:1px solid #f0d9a8;border-radius:6px;padding:5px 8px;line-height:1.5">
+    ⚠ 这张单默认 <b>0 手 · 只登记不给仓位</b>：要么<b>闸门判了禁止开仓</b>（退潮/冰点段 <code>max_picks=0</code>），要么指令台判偏弱/等回封。要硬买就在右侧手数里手填，填完再点买入。</div>`;
   const btnBuy = done
     ? `<button disabled style="padding:8px 14px;background:#94d3a2;color:#fff;border:none;border-radius:8px;font-size:12.5px;font-weight:600;cursor:not-allowed">✔ 已确认</button>`
-    : `<button data-act="buy" data-idx="${i}" data-sym="${esc(it.symbol)}" style="padding:8px 14px;background:#1a7f37;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:12.5px;font-weight:600">✅ 买入</button>`;
+    : (buyable
+      ? `<button data-act="buy" data-idx="${i}" data-sym="${esc(it.symbol)}" style="padding:8px 14px;background:#1a7f37;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:12.5px;font-weight:600">✅ 买入</button>`
+      : `<span data-buy-slot="1" data-sym="${esc(it.symbol)}" data-idx="${i}"><button disabled title="0 手/无价：先在左侧手数框填写再买" style="padding:8px 14px;background:#eaeef2;color:#8c959f;border:none;border-radius:8px;cursor:not-allowed;font-size:12.5px;font-weight:600">0 手·不可买</button></span>`);
   const ro = done ? 'readonly disabled' : '';
   const roStyle = done ? 'background:#f6faf7;color:#1a7f37;border-color:#bfe6d3' : '';
   return `<div data-row="b" data-done="${done ? 1 : 0}" data-ls="${_lotSize(it.symbol)}" style="border:1px solid ${done ? '#1a7f37' : '#d0d7de'};border-radius:10px;padding:12px;margin-bottom:8px;background:${done ? '#f6faf7' : '#fff'}">
@@ -8935,13 +8949,13 @@ function _rowBuy(it, i) {
       <div style="flex:1;min-width:0">
         <div style="font-weight:700;font-size:14px;color:#1f2328">${esc(it.name)} <span style="font-size:11px;color:#8c959f;font-weight:400">${esc(it.symbol)}</span>${lim}${weak}</div>
         <div style="margin-top:6px;font-size:12px;color:#57606a">建议价 <b style="color:#0969da">${it.suggest_price}</b> · 建议 <b>${sug}</b> 手 · <span data-amt>约 ¥${fmt(amt,0)}</span></div>
-        ${note}${st}
+        ${note}${zeroTip}${st}
         ${_tlBlock(it)}
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex:none">
-        <input type="number" min="0.01" step="0.01" value="${done ? (donePx || px) : px}" data-price="${i}" title="实际成交价，默认建议价" ${ro} style="width:74px;padding:7px 8px;border:1px solid #d0d7de;border-radius:8px;font-size:12.5px;text-align:right;${roStyle}">
+        <input type="number" min="0.01" step="0.01" value="${done ? (donePx || px) : px}" data-price="${esc(it.symbol)}" data-idx="${i}" title="实际成交价，默认建议价" ${ro} style="width:74px;padding:7px 8px;border:1px solid #d0d7de;border-radius:8px;font-size:12.5px;text-align:right;${roStyle}">
         <span style="font-size:11.5px;color:#8c959f">元</span>
-        <input type="number" min="0" step="1" value="${done ? doneLots : sug}" data-lots="${i}" ${ro} style="width:66px;padding:7px 8px;border:1px solid #d0d7de;border-radius:8px;font-size:12.5px;text-align:right;${roStyle}">
+        <input type="number" min="0" step="1" value="${done ? doneLots : sug}" data-lots="${esc(it.symbol)}" data-idx="${i}" ${ro} style="width:66px;padding:7px 8px;border:1px solid #d0d7de;border-radius:8px;font-size:12.5px;text-align:right;${roStyle}">
         <span style="font-size:11.5px;color:#8c959f">手</span>
         ${btnBuy}
         <button data-act="skip" data-idx="${i}" data-sym="${esc(it.symbol)}" style="padding:8px 14px;background:#fff;color:#57606a;border:1px solid #d0d7de;border-radius:8px;cursor:pointer;font-size:12.5px">不 买</button>
@@ -8970,9 +8984,9 @@ function _rowSell(it, i) {
         ${_tlBlock(it)}
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex:none">
-        <input type="number" min="0.01" step="0.01" value="${Number(it.price || 0)}" data-sprice="${i}" title="实际卖出价，默认现价" style="width:74px;padding:7px 8px;border:1px solid #d0d7de;border-radius:8px;font-size:12.5px;text-align:right">
+        <input type="number" min="0.01" step="0.01" value="${Number(it.price || 0)}" data-sprice="${esc(it.symbol)}" data-idx="${i}" title="实际卖出价，默认现价" style="width:74px;padding:7px 8px;border:1px solid #d0d7de;border-radius:8px;font-size:12.5px;text-align:right">
         <span style="font-size:11.5px;color:#8c959f">元</span>
-        <input type="number" min="0" max="${held}" step="1" value="${rec}" data-slots="${i}" title="上限 ${held} 手；填满持仓视为全清（含零股）" style="width:66px;padding:7px 8px;border:1px solid #d0d7de;border-radius:8px;font-size:12.5px;text-align:right">
+        <input type="number" min="0" max="${held}" step="1" value="${rec}" data-slots="${esc(it.symbol)}" data-idx="${i}" title="上限 ${held} 手；填满持仓视为全清（含零股）" style="width:66px;padding:7px 8px;border:1px solid #d0d7de;border-radius:8px;font-size:12.5px;text-align:right">
         <span style="font-size:11.5px;color:#8c959f">手</span>
         <button data-sact="sell" data-idx="${i}" data-sym="${esc(it.symbol)}" style="padding:8px 14px;background:#1a7f37;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:12.5px;font-weight:600">📤 卖出</button>
         <button data-sact="skip" data-idx="${i}" data-sym="${esc(it.symbol)}" style="padding:8px 14px;background:#fff;color:#57606a;border:1px solid #d0d7de;border-radius:8px;cursor:pointer;font-size:12.5px">不 卖</button>
@@ -9056,21 +9070,24 @@ function _submitConfirm(kind, symbol, action, idx) {
   if (!P) return;
   const box = kind === 'buy' ? P.buy : P.sell;
   if (!box) return;
-  const item = (box.items || [])[+idx];
+  // 2026-12-17：按 symbol 取条目，不按行号 —— 盘中不断追加新票会让行号漂移，
+  // 之前出现"胜利精密那行显示 11.26（汇源通信的价）"就是行号错位串值。
+  const item = (box.items || []).find(x => String(x.symbol) === String(symbol))
+               || (box.items || [])[+idx];
   if (!item) return;
   // 作用域限定在弹窗内（原为 document.querySelector，页面其他区域若出现同名 data-* 会取错控件）
   const root = document.getElementById('confirm-body') || document;
   const snap = _snapInputs();                     // POST 前快照，供重绘后回填
-  const inSel = root.querySelector(kind === 'buy' ? `[data-lots="${idx}"]` : `[data-slots="${idx}"]`);
+  const inSel = root.querySelector(kind === 'buy' ? `[data-lots="${symbol}"]` : `[data-slots="${symbol}"]`);
   const body = { file: box._file, symbol, action };
   if (kind === 'buy' && action === 'buy') {
     body.actual_lots = inSel ? (parseInt(inSel.value, 10) || 0) : (item.suggest_lots || 0);
-    const pInp = root.querySelector(`[data-price="${idx}"]`);
+    const pInp = root.querySelector(`[data-price="${symbol}"]`);
     body.actual_price = pInp ? (parseFloat(pInp.value) || 0) : (item.suggest_price || 0);
   }
   if (kind === 'sell' && action === 'sell') {
     body.actual_lots = inSel ? (parseInt(inSel.value, 10) || 0) : (item.recommend_sell_lots || 0);
-    const pInp = root.querySelector(`[data-sprice="${idx}"]`);
+    const pInp = root.querySelector(`[data-sprice="${symbol}"]`);
     body.actual_sell_price = pInp ? (parseFloat(pInp.value) || 0) : (item.price || 0);
   }
   fetch(kind === 'buy' ? '/api/confirm/buy' : '/api/confirm/sell', {

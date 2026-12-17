@@ -961,7 +961,9 @@ class IntelSentinel:
             # 但退潮段 + hard_block 必须降级成"提示 + 手动确认"，不再默认给手数。
             _gate = load_gate()
             _gate_block = bool(_gate.get("hard_block"))
-            _gate_tag = (f"【闸门·{_gate.get('stage')}·手动确认】" if _gate_block else "")
+            # 2026-12-17：闸门命中就是"禁止开仓"，不是"建议你别买"这么含糊。
+            # 0 手 = 只登记不给仓位（用户要强买自己填手数），标签必须写清原因。
+            _gate_tag = (f"【闸门·{_gate.get('stage')}·禁止开仓】" if _gate_block else "")
             why = (f"{_gate_tag}{_rv_tag}{_pv_tag}{tag}·涨停价排队"
                    f"·封单{x['thick']}%·换手{x['turnover']}%")
             if got:
@@ -1384,7 +1386,8 @@ def accel_signal(pct, chg5, vol_ratio, speed_1m, mkt_pct=0.0, price=None, open_p
 
 
 def build_confirm_items(code, name, price, theme="", why="", source="情报哨兵",
-                        session="盘中", cash=None, lots=None, limit_up=False):
+                        session="盘中", cash=None, lots=None, limit_up=False,
+                        scale=1.0):
     """生成待确认买入单条目并落盘。返回 (item, err)。
 
     写单规则与 market_scheduler.write_pending_buy_confirm 完全一致：
@@ -1403,7 +1406,10 @@ def build_confirm_items(code, name, price, theme="", why="", source="情报哨�
         if lots is None:
             if cash is None:
                 cash = _load_cash()
-            budget = max(float(cash or 0) * CONFIRM_CASH_PCT, 0)
+            # scale：闸门只要求"减仓"（不是禁止）时按比例折仓；禁止开仓走 lots=0，
+            # 绝不把"禁止"悄悄折成半仓（用户口径 2026-12-16：max_picks=0 保持禁止开仓）。
+            budget = max(float(cash or 0) * CONFIRM_CASH_PCT *
+                         max(0.0, min(float(scale or 1.0), 1.0)), 0)
             lots = int(budget / (px * lot)) if px * lot > 0 else 0
         lots = 0 if zero_lots else max(1, min(int(lots or 0), CONFIRM_MAX_LOTS))
         shares = lots * lot
